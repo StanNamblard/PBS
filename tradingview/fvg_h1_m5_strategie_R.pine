@@ -2,16 +2,21 @@
 // =====================================================================================
 //  STRATÉGIE « FVG H1 + CONFIRMATION M5 » — RÉSULTATS MESURÉS EN R
 // -------------------------------------------------------------------------------------
-//  Graphique : M5.   Contexte : H1 (request.security, lookahead désactivé, bougies H1
+//  Graphique : M5.   Contexte : H1 (request.security, lookahead désactivé, bougies
 //  clôturées uniquement).   1R = distance entre l'entrée et le stop loss initial.
 //
 //  Logique (à chaque clôture de bougie M5) :
-//   1) Tendance H1 : EMA rapide > EMA lente et EMA rapide en hausse = haussière (inverse = baissière)
-//   2) FVG H1 récent, assez grand, non invalidé, non tradé, dans le sens de la tendance
+//   1) Tendance H1 : EMA rapide vs EMA lente (+ pente et/ou écart minimal selon le mode)
+//   2) FVG récent (H1, et M15 selon le mode), assez grand, non invalidé, non tradé,
+//      TOUJOURS dans le sens de la tendance H1
 //   3) Retracement d'au moins X % dans le FVG
-//   4) Confirmation M5 : bougie dans le sens de la tendance qui casse le plus haut / plus bas
-//      des N bougies précédentes, juste après le retracement
-//   5) Session, aucune position ouverte, limites journalières respectées  →  entrée au marché
+//   4) Confirmation M5 : bougie franche dans le sens de la tendance qui casse le plus
+//      haut / plus bas des N bougies précédentes, juste après le retracement
+//   5) Filtres de précision : SL ni trop serré ni trop large, espace libre jusqu'à la
+//      prochaine zone opposée
+//   6) Session, aucune position ouverte, limites journalières respectées → entrée
+//
+//  Modes : Strict (règles d'origine) · Équilibré (recommandé) · Actif · Personnalisé
 //
 //  Gestion : SL au-delà du FVG (ou de la mèche extrême du retracement) + marge,
 //  BE à +1R, 50 % clôturés à +2R, trailing derrière le dernier creux/sommet M5,
@@ -25,22 +30,38 @@ strategy(title = "FVG H1 + Confirmation M5 (résultats en R)", shorttitle = "FVG
 // =====================================================================================
 // 1. PARAMÈTRES
 // =====================================================================================
-string G_H1   = "1. Tendance & FVG H1"
+string G_MODE = "0. Mode de la stratégie"
+string G_H1   = "1. Tendance & FVG"
 string G_M5   = "2. Confirmation M5"
-string G_TR   = "3. Gestion du trade"
-string G_RISK = "4. Risque (backtest)"
-string G_SESS = "5. Session & limites journalières"
-string G_UI   = "6. Affichage"
+string G_PREC = "3. Filtres de précision (hors mode Strict)"
+string G_TR   = "4. Gestion du trade"
+string G_RISK = "5. Risque (backtest)"
+string G_SESS = "6. Session & limites journalières"
+string G_UI   = "7. Affichage"
+
+string M_STRICT = "Strict (règles d'origine)"
+string M_BAL    = "Équilibré (recommandé)"
+string M_ACT    = "Actif"
+string M_CUST   = "Personnalisé"
+string modeIn   = input.string("Équilibré (recommandé)", "Mode", options = ["Strict (règles d'origine)", "Équilibré (recommandé)", "Actif", "Personnalisé"], group = G_MODE, tooltip = "Strict : FVG H1, retracement 70 %, EMA en pente, sans filtres.\nÉquilibré : FVG H1 + M15, retracement 50 %, filtres de précision.\nActif : comme Équilibré avec retracement 30 % et zones gardées plus longtemps.\nPersonnalisé : utilise les réglages marqués (Perso) ci-dessous.")
 
 string h1Tf        = input.timeframe("60", "Unité de temps de contexte (H1)", group = G_H1)
 int    emaFastLen  = input.int(50, "Période EMA rapide", minval = 1, group = G_H1)
 int    emaSlowLen  = input.int(200, "Période EMA lente", minval = 1, group = G_H1)
-int    fvgLookback = input.int(24, "Nombre de bougies H1 analysées (âge max d'un FVG)", minval = 1, maxval = 500, group = G_H1)
-float  minFvgAtr   = input.float(0.25, "Taille minimale du FVG (× ATR 14 H1)", minval = 0.0, step = 0.05, group = G_H1, tooltip = "Exprimée en multiple de l'ATR H1 pour fonctionner sur tous les actifs (forex, or, indices, crypto).")
-float  retracePct  = input.float(70.0, "Retracement minimal dans le FVG (%)", minval = 0.0, maxval = 100.0, step = 5.0, group = G_H1)
+float  minFvgAtr   = input.float(0.25, "Taille minimale du FVG (× ATR 14 de son unité de temps)", minval = 0.0, step = 0.05, group = G_H1, tooltip = "Exprimée en multiple de l'ATR pour fonctionner sur tous les actifs (forex, or, indices, crypto).")
+float  retracePct  = input.float(70.0, "(Perso) Retracement minimal dans le FVG (%)", minval = 0.0, maxval = 100.0, step = 5.0, group = G_H1)
+int    fvgLookback = input.int(24, "(Perso) Bougies H1 analysées (âge max d'un FVG)", minval = 1, maxval = 500, group = G_H1)
+bool   needSlope   = input.bool(true, "(Perso) Exiger la pente de l'EMA rapide", group = G_H1)
+bool   useM15      = input.bool(false, "(Perso) Utiliser aussi les FVG M15 (dans le sens H1)", group = G_H1)
 
 int    confLen     = input.int(3, "Nombre de bougies M5 pour la cassure", minval = 1, maxval = 50, group = G_M5)
-int    confWindow  = input.int(12, "Délai max. de confirmation après le retracement (bougies M5)", minval = 1, maxval = 200, group = G_M5, tooltip = "La cassure doit arriver dans ce délai après le toucher du niveau de retracement, sinon on attend un nouveau retracement.")
+int    confWindow  = input.int(12, "(Perso) Délai max. de confirmation après le retracement (bougies M5)", minval = 1, maxval = 200, group = G_M5)
+
+float  minEmaGapAtr = input.float(0.10, "Écart min. entre les EMA H1 (× ATR H1) — anti-range", minval = 0.0, step = 0.05, group = G_PREC)
+bool   strongCandle = input.bool(true, "Bougie de confirmation franche (corps ≥ 40 %, clôture dans le bon tiers)", group = G_PREC)
+float  minStopAtrM5 = input.float(1.0, "Distance min. du SL (× ATR M5) — évite les SL trop serrés", minval = 0.0, step = 0.1, group = G_PREC, tooltip = "0 = désactivé. Si le SL calculé est plus proche, il est éloigné à cette distance.")
+float  maxStopAtrH1 = input.float(1.5, "Distance max. du SL (× ATR H1) — évite les SL trop larges", minval = 0.0, step = 0.1, group = G_PREC, tooltip = "0 = désactivé. Au-delà, le trade n'est pas pris.")
+float  roomR        = input.float(2.0, "Espace libre min. jusqu'à la zone opposée (en R)", minval = 0.0, step = 0.5, group = G_PREC, tooltip = "0 = désactivé. Pas d'entrée si un FVG opposé valide se trouve avant ce nombre de R.")
 
 float  slMarginAtr = input.float(0.10, "Marge du SL (× ATR 14 M5)", minval = 0.0, step = 0.05, group = G_TR)
 float  beR         = input.float(1.0, "Déclenchement du break-even (en R)", minval = 0.1, step = 0.1, group = G_TR)
@@ -59,16 +80,32 @@ float  protectPct  = input.float(50.0, "Protection des gains : arrêt si R du jo
 
 string tablePos    = input.string("Haut droite", "Position du tableau", options = ["Haut gauche", "Haut centre", "Haut droite", "Milieu droite", "Bas gauche", "Bas droite"], group = G_UI)
 string tableSize   = input.string("Normal", "Taille du tableau", options = ["Petit", "Normal", "Grand"], group = G_UI)
-bool   showFvg     = input.bool(true, "Afficher les FVG H1", group = G_UI)
+bool   showFvg     = input.bool(true, "Afficher les FVG", group = G_UI)
 bool   hideDead    = input.bool(false, "Supprimer les FVG invalidés / tradés (sinon ils deviennent gris)", group = G_UI)
 bool   showEma     = input.bool(true, "Afficher les EMA H1", group = G_UI)
 bool   showLevels  = input.bool(true, "Afficher les lignes Entrée / SL / BE / Partiel / TP", group = G_UI)
+
+// ---- Réglages effectifs selon le mode ----
+bool  isStrict = modeIn == M_STRICT
+bool  isBal    = modeIn == M_BAL
+bool  isAct    = modeIn == M_ACT
+float rPct     = isStrict ? 70.0 : isBal ? 50.0 : isAct ? 30.0 : retracePct
+int   lbH1     = isStrict ? 24 : isBal ? 48 : isAct ? 72 : fvgLookback
+int   cWin     = isStrict ? 12 : isBal ? 24 : isAct ? 36 : confWindow
+bool  slopeReq = isStrict ? true : (isBal or isAct) ? false : needSlope
+bool  withM15  = isStrict ? false : (isBal or isAct) ? true : useM15
+bool  usePrec  = not isStrict
+float gapAtr   = usePrec ? minEmaGapAtr : 0.0
+// Âge max des FVG M15 = même durée que pour le H1
+int   lbM15    = math.max(1, math.round(lbH1 * timeframe.in_seconds(h1Tf) / 900.0))
 
 // Couleurs
 color colBull    = color.new(color.green, 80)
 color colBullBd  = color.new(color.green, 30)
 color colBear    = color.new(color.red, 80)
 color colBearBd  = color.new(color.red, 30)
+color colBull15  = color.new(color.green, 90)
+color colBear15  = color.new(color.red, 90)
 color colDead    = color.new(color.gray, 88)
 color colDeadBd  = color.new(color.gray, 60)
 
@@ -77,10 +114,11 @@ color colDeadBd  = color.new(color.gray, 60)
 // =====================================================================================
 type FVG
     int   dir                   // 1 = haussier (achat), -1 = baissier (vente)
+    int   tf                    // 60 = FVG H1, 15 = FVG M15
     float top
     float bot
-    float lvl                   // niveau de retracement (ex. 70 %)
-    int   h1Id                  // numéro de la bougie H1 de création
+    float lvl                   // niveau de retracement
+    int   tfId                  // numéro de la bougie (H1 ou M15) de création
     int   createBar             // bar_index M5 de création
     int   leftTime              // temps de la 1re bougie du motif (pour le dessin)
     box   bx
@@ -130,15 +168,21 @@ f_h1() =>
     float es = ta.ema(close, emaSlowLen)
     [time, time_close, time[2], close, high, low, high[2], low[2], ef, es, ef[1], ta.atr(14)]
 
+// Données M15 (évaluées dans le contexte M15)
+f_m15() =>
+    [time, time_close, time[2], close, high, low, high[2], low[2], ta.atr(14)]
+
 // Création d'un FVG + dessin
-f_newFvg(int dir, float top, float bot, int leftT, int h1Id) =>
-    float lvl = dir == 1 ? top - (top - bot) * retracePct / 100.0 : bot + (top - bot) * retracePct / 100.0
+f_newFvg(int dir, int tf, float top, float bot, int leftT, int tfId) =>
+    float lvl = dir == 1 ? top - (top - bot) * rPct / 100.0 : bot + (top - bot) * rPct / 100.0
     box  bx = na
     line ln = na
     if showFvg
-        bx := box.new(left = leftT, top = top, right = time, bottom = bot, xloc = xloc.bar_time, border_color = dir == 1 ? colBullBd : colBearBd, border_width = 1, bgcolor = dir == 1 ? colBull : colBear)
-        ln := line.new(x1 = leftT, y1 = lvl, x2 = time, y2 = lvl, xloc = xloc.bar_time, color = dir == 1 ? colBullBd : colBearBd, style = line.style_dotted, width = 1)
-    FVG.new(dir = dir, top = top, bot = bot, lvl = lvl, h1Id = h1Id, createBar = bar_index, leftTime = leftT, bx = bx, ln = ln)
+        color bg = tf == 60 ? (dir == 1 ? colBull : colBear) : (dir == 1 ? colBull15 : colBear15)
+        color bd = dir == 1 ? colBullBd : colBearBd
+        bx := box.new(left = leftT, top = top, right = time, bottom = bot, xloc = xloc.bar_time, border_color = bd, border_width = 1, border_style = tf == 60 ? line.style_solid : line.style_dashed, bgcolor = bg, text = tf == 60 ? "H1" : "M15", text_size = size.tiny, text_color = bd, text_halign = text.align_right, text_valign = text.align_top)
+        ln := line.new(x1 = leftT, y1 = lvl, x2 = time, y2 = lvl, xloc = xloc.bar_time, color = bd, style = line.style_dotted, width = 1)
+    FVG.new(dir = dir, tf = tf, top = top, bot = bot, lvl = lvl, tfId = tfId, createBar = bar_index, leftTime = leftT, bx = bx, ln = ln)
 
 // FVG invalidé / tradé / expiré : grisé ou supprimé
 f_killFvg(FVG f) =>
@@ -149,30 +193,35 @@ f_killFvg(FVG f) =>
         else
             box.set_bgcolor(f.bx, colDead)
             box.set_border_color(f.bx, colDeadBd)
+            box.set_text_color(f.bx, colDeadBd)
             line.set_color(f.ln, colDeadBd)
 
 // =====================================================================================
-// 4. DONNÉES H1 SANS REPAINT
+// 4. DONNÉES H1 / M15 SANS REPAINT
 // -------------------------------------------------------------------------------------
-// request.security avec lookahead désactivé. En temps réel, la bougie H1 en cours est
-// renvoyée « en formation » : on ne l'accepte que lorsqu'elle est CLÔTURÉE, c.-à-d. quand
-// son heure de clôture est atteinte par la bougie M5 courante. Les valeurs retenues sont
-// mémorisées et ne changent qu'à la clôture de chaque bougie H1 → aucun repaint, et le
-// comportement est identique en historique et en temps réel.
+// request.security avec lookahead désactivé. En temps réel, la bougie supérieure en
+// cours est renvoyée « en formation » : on ne l'accepte que lorsqu'elle est CLÔTURÉE,
+// c.-à-d. quand son heure de clôture est atteinte par la bougie M5 courante. Les valeurs
+// retenues sont mémorisées → aucun repaint, comportement identique historique / temps réel.
 // =====================================================================================
 [hT, hTC, hT2, hC, hH, hL, hH2, hL2, hEF, hES, hEF1, hATR] = request.security(syminfo.tickerid, h1Tf, f_h1(), lookahead = barmerge.lookahead_off)
+[mT, mTC, mT2, mC, mH, mL, mH2, mL2, mATR] = request.security(syminfo.tickerid, "15", f_m15(), lookahead = barmerge.lookahead_off)
 
-int  h1Ms        = timeframe.in_seconds(h1Tf) * 1000
-int  hCloseT     = na(hTC) ? hT + h1Ms : hTC
 int  chartCloseT = na(time_close) ? time + timeframe.in_seconds() * 1000 : time_close
+int  hCloseT     = na(hTC) ? hT + timeframe.in_seconds(h1Tf) * 1000 : hTC
+int  mCloseT     = na(mTC) ? mT + 900000 : mTC
 bool h1Closed    = not na(hT) and hCloseT <= chartCloseT
+bool m15Closed   = not na(mT) and mCloseT <= chartCloseT
 
-var int   lastH1T = na
-var int   h1Count = 0
-var float sEF  = na     // EMA rapide H1 (dernière bougie H1 clôturée)
-var float sES  = na     // EMA lente H1
-var float sEF1 = na     // EMA rapide H1 de la bougie précédente (pente)
-var float sATR = na     // ATR 14 H1
+var int   lastH1T  = na
+var int   h1Count  = 0
+var int   lastM15T = na
+var int   m15Count = 0
+var float sEF   = na     // EMA rapide H1 (dernière bougie H1 clôturée)
+var float sES   = na     // EMA lente H1
+var float sEF1  = na     // EMA rapide H1 de la bougie précédente (pente)
+var float sATR  = na     // ATR 14 H1
+var float sATR15 = na    // ATR 14 M15
 
 bool newH1 = h1Closed and (na(lastH1T) or hT != lastH1T)
 if newH1
@@ -183,10 +232,19 @@ if newH1
     sEF1 := hEF1
     sATR := hATR
 
+bool newM15 = m15Closed and (na(lastM15T) or mT != lastM15T)
+if newM15
+    lastM15T := mT
+    m15Count += 1
+    sATR15   := mATR
+
 // Question 1 : tendance H1
 int trend = 0
-if not na(sEF) and not na(sES) and not na(sEF1)
-    trend := sEF > sES and sEF > sEF1 ? 1 : sEF < sES and sEF < sEF1 ? -1 : 0
+if not na(sEF) and not na(sES) and not na(sEF1) and not na(sATR)
+    bool gapOk = math.abs(sEF - sES) >= gapAtr * sATR
+    bool upOk  = sEF > sES and (not slopeReq or sEF > sEF1) and gapOk
+    bool dnOk  = sEF < sES and (not slopeReq or sEF < sEF1) and gapOk
+    trend := upOk ? 1 : dnOk ? -1 : 0
 
 // Données M5
 float atrM5  = ta.atr(14)
@@ -267,32 +325,49 @@ if na(curDay) or dayKey != curDay
     dayLosses := 0
 
 // =====================================================================================
-// 6. FVG H1 : INVALIDATION, EXPIRATION, DÉTECTION (à chaque nouvelle bougie H1 clôturée)
+// 6. FVG : INVALIDATION, EXPIRATION, DÉTECTION (à chaque bougie H1 / M15 clôturée)
 // =====================================================================================
 var array<FVG> fvgs = array.new<FVG>()
 
+// ---- FVG H1 ----
 if newH1
-    // Invalidation (clôture H1 au-delà du FVG) et expiration (trop ancien)
     for f in fvgs
-        if f.status == 0
+        if f.status == 0 and f.tf == 60
             if (f.dir == 1 and hC < f.bot) or (f.dir == -1 and hC > f.top)
-                f.status := 1
-            else if h1Count - f.h1Id >= fvgLookback
-                f.status := 3
-    // Détection d'un nouveau FVG sur les 3 dernières bougies H1 clôturées
+                f.status := 1                                   // invalidé : clôture H1 au-delà
+            else if h1Count - f.tfId >= lbH1
+                f.status := 3                                   // expiré : trop ancien
     float minSize = minFvgAtr * sATR
     // FVG haussier : plus bas de la bougie 3 > plus haut de la bougie 1
     if not na(hH2) and not na(minSize) and hL > hH2 and hL - hH2 >= minSize
-        fvgs.push(f_newFvg(1, hL, hH2, hT2, h1Count))
+        fvgs.push(f_newFvg(1, 60, hL, hH2, hT2, h1Count))
         if trend == 1
             evNewFvg  := true
             msgNewFvg := "FVG H1 HAUSSIER valide sur " + syminfo.ticker + " : " + str.tostring(hH2, format.mintick) + " – " + str.tostring(hL, format.mintick)
     // FVG baissier : plus haut de la bougie 3 < plus bas de la bougie 1
     if not na(hL2) and not na(minSize) and hH < hL2 and hL2 - hH >= minSize
-        fvgs.push(f_newFvg(-1, hL2, hH, hT2, h1Count))
+        fvgs.push(f_newFvg(-1, 60, hL2, hH, hT2, h1Count))
         if trend == -1
             evNewFvg  := true
             msgNewFvg := "FVG H1 BAISSIER valide sur " + syminfo.ticker + " : " + str.tostring(hH, format.mintick) + " – " + str.tostring(hL2, format.mintick)
+
+// ---- FVG M15 (uniquement dans le sens de la tendance H1) ----
+if newM15 and withM15
+    for f in fvgs
+        if f.status == 0 and f.tf == 15
+            if (f.dir == 1 and mC < f.bot) or (f.dir == -1 and mC > f.top)
+                f.status := 1
+            else if m15Count - f.tfId >= lbM15
+                f.status := 3
+    float minSize15 = minFvgAtr * sATR15
+    if trend == 1 and not na(mH2) and not na(minSize15) and mL > mH2 and mL - mH2 >= minSize15
+        fvgs.push(f_newFvg(1, 15, mL, mH2, mT2, m15Count))
+        evNewFvg  := true
+        msgNewFvg := "FVG M15 HAUSSIER valide sur " + syminfo.ticker + " : " + str.tostring(mH2, format.mintick) + " – " + str.tostring(mL, format.mintick)
+    if trend == -1 and not na(mL2) and not na(minSize15) and mH < mL2 and mL2 - mH >= minSize15
+        fvgs.push(f_newFvg(-1, 15, mL2, mH, mT2, m15Count))
+        evNewFvg  := true
+        msgNewFvg := "FVG M15 BAISSIER valide sur " + syminfo.ticker + " : " + str.tostring(mH, format.mintick) + " – " + str.tostring(mL2, format.mintick)
 
 // =====================================================================================
 // 7. SUIVI DES SORTIES (fills réels du testeur → résultat exact en R)
@@ -397,7 +472,7 @@ if inTrade and bar_index > tEntryBar and strategy.position_size != 0
 for f in fvgs
     if f.status == 0 and bar_index > f.createBar
         // Fenêtre de confirmation dépassée → on attend un nouveau retracement
-        if f.armed and bar_index - f.armBar > confWindow
+        if f.armed and bar_index - f.armBar > cWin
             f.armed := false
         bool touched = f.dir == 1 ? low <= f.lvl : high >= f.lvl
         if f.armed
@@ -409,10 +484,10 @@ for f in fvgs
             if not f.touchAlerted and f.dir == trend
                 f.touchAlerted := true
                 evTouch  := true
-                msgTouch := "RETRACEMENT " + str.tostring(retracePct, "#") + " % atteint dans le FVG H1 " + (f.dir == 1 ? "haussier" : "baissier") + " sur " + syminfo.ticker + " (niveau " + str.tostring(f.lvl, format.mintick) + ")"
+                msgTouch := "RETRACEMENT " + str.tostring(rPct, "#") + " % atteint dans le FVG " + (f.tf == 60 ? "H1 " : "M15 ") + (f.dir == 1 ? "haussier" : "baissier") + " sur " + syminfo.ticker + " (niveau " + str.tostring(f.lvl, format.mintick) + ")"
 
 // =====================================================================================
-// 11. CONFIRMATION M5 (Q4) + CONDITIONS (Q5) → ENTRÉE
+// 11. CONFIRMATION M5 (Q4) + FILTRES DE PRÉCISION + CONDITIONS (Q5) → ENTRÉE
 // =====================================================================================
 bool canTrade = trend != 0 and inSess and not dayStopped and not inTrade and strategy.position_size == 0
 int   sigIdx = -1
@@ -422,11 +497,32 @@ if canTrade and fvgs.size() > 0
     for i = fvgs.size() - 1 to 0
         FVG f = fvgs.get(i)
         if f.status == 0 and f.armed and f.dir == trend
+            // Cassure du plus haut / plus bas des N bougies précédentes
             bool conf = f.dir == 1 ? close > open and close > hiPrev : close < open and close < loPrev
+            // Bougie franche : corps ≥ 40 % du range, clôture dans le bon tiers
+            if conf and usePrec and strongCandle
+                float rng = high - low
+                conf := rng > 0 and math.abs(close - open) >= 0.4 * rng and (f.dir == 1 ? close - low >= 0.6 * rng : high - close >= 0.6 * rng)
             if conf
                 float mrg = slMarginAtr * atrM5
                 float sl  = f.dir == 1 ? math.min(f.bot, f.extreme) - mrg : math.max(f.top, f.extreme) + mrg
-                if (close - sl) * f.dir > 0
+                // SL trop serré → éloigné à la distance minimale
+                if usePrec and minStopAtrM5 > 0 and (close - sl) * f.dir < minStopAtrM5 * atrM5
+                    sl := close - f.dir * minStopAtrM5 * atrM5
+                float risk = (close - sl) * f.dir
+                bool  ok   = risk > 0
+                // SL trop large → trade refusé
+                if ok and usePrec and maxStopAtrH1 > 0 and not na(sATR)
+                    ok := risk <= maxStopAtrH1 * sATR
+                // Espace libre jusqu'à la prochaine zone opposée
+                if ok and usePrec and roomR > 0
+                    float target = close + f.dir * roomR * risk
+                    for g in fvgs
+                        if g.status == 0 and g.dir == -f.dir
+                            float edge = f.dir == 1 ? g.bot : g.top
+                            if (edge - close) * f.dir > 0 and (target - edge) * f.dir > 0
+                                ok := false
+                if ok
                     sigIdx := i
                     sigSL  := sl
                     break
@@ -453,9 +549,10 @@ if sigIdx >= 0
         tSumQty   := 0.0
         longSignal  := tDir == 1
         shortSignal := tDir == -1
-        strategy.entry(tDir == 1 ? "Long" : "Short", tDir == 1 ? strategy.long : strategy.short, qty = qty, comment = tDir == 1 ? "Achat FVG" : "Vente FVG")
+        string src = f.tf == 60 ? "FVG H1" : "FVG M15"
+        strategy.entry(tDir == 1 ? "Long" : "Short", tDir == 1 ? strategy.long : strategy.short, qty = qty, comment = (tDir == 1 ? "Achat " : "Vente ") + src)
         evEntry  := true
-        msgEntry := "ENTRÉE " + (tDir == 1 ? "ACHAT " : "VENTE ") + syminfo.ticker + " @ " + str.tostring(close, format.mintick) + " | SL " + str.tostring(sigSL, format.mintick) + " | 1R = " + str.tostring(risk, format.mintick)
+        msgEntry := "ENTRÉE " + (tDir == 1 ? "ACHAT " : "VENTE ") + syminfo.ticker + " (" + src + ") @ " + str.tostring(close, format.mintick) + " | SL " + str.tostring(sigSL, format.mintick) + " | 1R = " + str.tostring(risk, format.mintick)
 
 // =====================================================================================
 // 12. ORDRES DE SORTIE (mis à jour à chaque bougie)
@@ -501,7 +598,7 @@ plot(showT ? tEntry + tDir * tpR * tRisk : na, "TP de sécurité", color = color
 // =====================================================================================
 // 14. TABLEAU DE BORD
 // =====================================================================================
-var table tbl = table.new(f_tablePos(tablePos), 2, 21, bgcolor = color.new(color.black, 15), border_color = color.new(color.gray, 70), border_width = 1, frame_color = color.new(color.gray, 40), frame_width = 1)
+var table tbl = table.new(f_tablePos(tablePos), 2, 22, bgcolor = color.new(color.black, 15), border_color = color.new(color.gray, 70), border_width = 1, frame_color = color.new(color.gray, 40), frame_width = 1)
 
 if barstate.islast or barstate.islastconfirmedhistory or barstate.isrealtime
     color  cTxt   = color.white
@@ -521,6 +618,7 @@ if barstate.islast or barstate.islastconfirmedhistory or barstate.isrealtime
     color  trCol  = trend == 1 ? cGreen : trend == -1 ? cRed : color.new(color.gray, 0)
     string stTxt  = inTrade ? "En position" + (tDir == 1 ? " (achat)" : " (vente)") : dayStopped ? "Journée stoppée" : inSess ? "En attente" : "En attente (hors session)"
     color  stCol  = inTrade ? color.new(color.aqua, 0) : dayStopped ? color.new(color.orange, 0) : cTxt
+    string mdTxt  = (isStrict ? "Strict" : isBal ? "Équilibré" : isAct ? "Actif" : "Perso") + " · " + str.tostring(rPct, "#") + " % · " + (withM15 ? "H1+M15" : "H1")
 
     // --- Résultat global (en gros) ---
     table.cell(tbl, 0, 0, "TOTAL", text_color = color.new(color.silver, 0), text_size = ts, text_halign = text.align_left)
@@ -547,13 +645,14 @@ if barstate.islast or barstate.islastconfirmedhistory or barstate.isrealtime
     f_row(tbl, 17, "Aujourd'hui", str.tostring(dayTrades) + " trade(s) · " + str.tostring(dayLosses) + "/" + str.tostring(maxLossDay) + " pertes", cTxt, ts)
     f_row(tbl, 18, "Tendance H1", trTxt, trCol, ts)
     f_row(tbl, 19, "Statut", stTxt, stCol, ts)
+    f_row(tbl, 20, "Mode", mdTxt, cTxt, ts)
     if timeframe.period != "5"
-        f_row(tbl, 20, "⚠ Attention", "Utiliser un graphique M5", color.new(color.orange, 0), ts)
+        f_row(tbl, 21, "⚠ Attention", "Utiliser un graphique M5", color.new(color.orange, 0), ts)
 
 // =====================================================================================
 // 15. ALERTES
 //  - alert() : messages dynamiques (sens, prix, SL, résultat en R). À utiliser dans une
-//    alerte « Toutes les fonctions alert() » sur la stratégie.
+//    alerte « Appels de fonction alert() uniquement » sur la stratégie.
 //  - alertcondition() : conditions nommées (prises en compte par TradingView dans les
 //    indicateurs ; dans une stratégie, ce sont les appels alert() ci-dessus qui déclenchent).
 // =====================================================================================
@@ -570,9 +669,9 @@ if evPartial
 if evExit
     alert(msgExit, alert.freq_once_per_bar_close)
 
-alertcondition(evNewFvg, "Nouveau FVG H1 valide", "FVG H1 : nouveau FVG valide dans le sens de la tendance sur {{ticker}}")
-alertcondition(evTouch, "Retracement atteint", "FVG H1 : retracement atteint sur {{ticker}} ({{close}})")
-alertcondition(evEntry, "Entrée en position", "FVG H1 : entrée en position sur {{ticker}} à {{close}}")
-alertcondition(evBE, "Passage au break-even", "FVG H1 : stop loss déplacé au break-even sur {{ticker}}")
-alertcondition(evPartial, "Clôture partielle", "FVG H1 : clôture partielle sur {{ticker}}")
-alertcondition(evExit, "Sortie de position", "FVG H1 : sortie de position sur {{ticker}} à {{close}}")
+alertcondition(evNewFvg, "Nouveau FVG valide", "FVG : nouveau FVG valide dans le sens de la tendance H1 sur {{ticker}}")
+alertcondition(evTouch, "Retracement atteint", "FVG : retracement atteint sur {{ticker}} ({{close}})")
+alertcondition(evEntry, "Entrée en position", "FVG : entrée en position sur {{ticker}} à {{close}}")
+alertcondition(evBE, "Passage au break-even", "FVG : stop loss déplacé au break-even sur {{ticker}}")
+alertcondition(evPartial, "Clôture partielle", "FVG : clôture partielle sur {{ticker}}")
+alertcondition(evExit, "Sortie de position", "FVG : sortie de position sur {{ticker}} à {{close}}")
