@@ -503,7 +503,7 @@ plot(showT ? tEntry + tDir * tpR * tRisk : na, "TP de sécurité", color = color
 // =====================================================================================
 var table tbl = table.new(f_tablePos(tablePos), 2, 21, bgcolor = color.new(color.black, 15), border_color = color.new(color.gray, 70), border_width = 1, frame_color = color.new(color.gray, 40), frame_width = 1)
 
-if barstate.islast
+if barstate.islast or barstate.islastconfirmedhistory or barstate.isrealtime
     color  cTxt   = color.white
     color  cGreen = color.new(color.lime, 0)
     color  cRed   = color.new(color.red, 0)
