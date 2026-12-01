@@ -23,6 +23,7 @@ i_ltfLen   = input.int(3, "Longueur pivots LTF (30m, 15m, 5m, 1m)", minval = 1, 
 i_reqHL    = input.bool(true, "Exiger HH + HL (LH + LL pour la baisse)", group = G_TR)
 i_recency  = input.int(50, "BOS récent : nb max de barres depuis la dernière cassure", minval = 1, group = G_TR)
 i_reqH1    = input.bool(false, "Exiger aussi l'alignement 1H", group = G_TR)
+i_trMode   = input.string("W + D", "Filtre de tendance", options = ["W + D", "D seulement", "Aucun"], group = G_TR, tooltip = "W + D = règle d'origine (Weekly ET Daily alignés). Les autres choix servent à vérifier en backtest que le reste de la logique déclenche bien des trades.")
 
 // ── Zones
 i_useFvg   = input.bool(true, "Détecter les FVG", group = G_ZN)
@@ -75,6 +76,7 @@ i_showTb   = input.bool(true, "Afficher le tableau de tendance", group = G_AF)
 i_showDash = input.bool(true, "Afficher le tableau de bord des performances", group = G_AF)
 i_dashPos  = input.string("Bas droite", "Position du tableau de bord", options = ["Bas droite", "Bas gauche", "Haut gauche"], group = G_AF)
 i_bgPos    = input.bool(true, "Colorer le fond pendant une position", group = G_AF)
+i_showDiag = input.bool(true, "Afficher le diagnostic (pourquoi pas de trade ?)", group = G_AF)
 i_cD       = input.color(#9C27B0, "Couleur Daily", inline = "c1", group = G_AF)
 i_c12      = input.color(#2962FF, "12H", inline = "c1", group = G_AF)
 i_c4       = input.color(#00897B, "4H", inline = "c1", group = G_AF)
@@ -358,7 +360,9 @@ f_tf(simple int len, float fvgMin, simple int atrLen, int recency, bool reqHL, b
 bool fvgFirst = i_ltfZone == "FVG prioritaire"
 int  idxH     = barstate.isrealtime ? 1 : 0
 int  idxC     = barstate.isrealtime ? 0 : 1
-bool tfOk     = timeframe.period == "1"
+int  chartSec = timeframe.in_seconds()
+bool tfOk     = chartSec <= 300   // au-delà de 5 min, l'UT d'entrée 5m n'existe plus
+string chartName = timeframe.isminutes ? timeframe.period + "m" : timeframe.period
 
 f_get(simple string tf, simple int len) =>
     TfData raw = request.security(syminfo.tickerid, tf, f_tf(len, i_fvgMin, i_atrLen, i_recency, i_reqHL, i_liqSw, i_liqFvg, fvgFirst, idxH), lookahead = barmerge.lookahead_off)
@@ -381,7 +385,7 @@ f_get(simple string tf, simple int len) =>
 [d30, n30] = f_get("30",  i_ltfLen)
 [d15, n15] = f_get("15",  i_ltfLen)
 [d5,  n5 ] = f_get("5",   i_ltfLen)
-// UT 1 min = UT du graphique : calcul direct sur bougie clôturée (la stratégie ne calcule qu'à la clôture)
+// UT du graphique (1 min idéalement) : calcul direct sur bougie clôturée (la stratégie ne calcule qu'à la clôture)
 TfData d1 = f_tf(i_ltfLen, i_fvgMin, i_atrLen, i_recency, i_reqHL, i_liqSw, i_liqFvg, fvgFirst, 0)
 bool   n1 = true
 
@@ -431,7 +435,16 @@ f_eName(int i) =>
         0 => "30m"
         1 => "15m"
         2 => "5m"
-        => "1m"
+        => chartName
+// Si l'UT d'entrée est plus petite que l'UT du graphique (ex. 1m sur un graphique 5m),
+// on utilise l'UT du graphique à la place (index 3 = calcul direct sur le graphique).
+f_eEff(int i) =>
+    int sec = switch i
+        0 => 1800
+        1 => 900
+        2 => 300
+        => 60
+    sec < chartSec ? 3 : i
 f_zColor(int i) =>
     switch i
         0 => i_cD
@@ -443,8 +456,10 @@ f_zColor(int i) =>
 // ════════════════════════════════════════════════════════════════════════════════════
 // FILTRES : TENDANCE + SESSIONS
 // ════════════════════════════════════════════════════════════════════════════════════
-bool allowLong  = dW.trend == 1 and dD.trend == 1 and (not i_reqH1 or dH.trend == 1)
-bool allowShort = dW.trend == -1 and dD.trend == -1 and (not i_reqH1 or dH.trend == -1)
+bool wdLong     = i_trMode == "Aucun" or (dD.trend == 1 and (i_trMode == "D seulement" or dW.trend == 1))
+bool wdShort    = i_trMode == "Aucun" or (dD.trend == -1 and (i_trMode == "D seulement" or dW.trend == -1))
+bool allowLong  = wdLong and (not i_reqH1 or dH.trend == 1)
+bool allowShort = wdShort and (not i_reqH1 or dH.trend == -1)
 
 bool inLon  = i_useLon and not na(time(timeframe.period, i_sLon, i_tz))
 bool inNy   = i_useNy and not na(time(timeframe.period, i_sNy, i_tz))
@@ -454,6 +469,28 @@ bool sessOk = not i_useSess or inLon or inNy
 // GESTION DES ZONES HTF
 // ════════════════════════════════════════════════════════════════════════════════════
 var array<Zone> zones = array.new<Zone>()
+
+// ── Compteurs de diagnostic : montrent à quelle étape les setups s'arrêtent
+const int DG_ZONE   = 0    // zones créées
+const int DG_INVAL  = 1    // zones invalidées par une clôture
+const int DG_TOUCH  = 2    // touches de zones fraîches
+const int DG_STALE  = 3    // zones déjà touchées (touches max dépassées)
+const int DG_TREND  = 4    // rejet : tendance non alignée
+const int DG_FIB    = 5    // rejet : règle des 70 %
+const int DG_BUSY   = 6    // ignorée : setup ou trade déjà en cours
+const int DG_ARM    = 7    // setups armés (recherche de CHoCH)
+const int DG_EXP    = 8    // setups expirés sans CHoCH
+const int DG_CHOCH  = 9    // CHoCH de confirmation
+const int DG_RSL    = 10   // refus : SL trop large / niveau invalide
+const int DG_RRR    = 11   // refus : pas de cible ou R:R insuffisant
+const int DG_RSESS  = 12   // refus : hors session
+const int DG_ORDER  = 13   // ordres limites posés
+const int DG_CANCEL = 14   // ordres annulés (non remplis)
+const int DG_FILL   = 15   // trades exécutés
+var array<int> dg = array.new<int>(16, 0)
+
+f_inc(int k) =>
+    dg.set(k, dg.get(k) + 1)
 
 f_kill(Zone z) =>
     z.alive := false
@@ -471,6 +508,7 @@ f_addZone(float top, float bot, bool bull, int tfi, string kind, int t0) =>
             bx := box.new(t0, top, time, bot, xloc = xloc.bar_time, extend = extend.right, border_color = bull ? color.new(color.green, 40) : color.new(color.red, 40), bgcolor = color.new(c, 82), text = kind + " " + f_zName(tfi) + (bull ? " ▲" : " ▼"), text_color = c, text_size = size.small, text_halign = text.align_right, text_valign = text.align_top)
         // "inside" initialisé à l'état courant : la formation de la zone n'est pas une touche
         zones.push(Zone.new(top, bot, bull, tfi, kind, 0, low <= top and high >= bot, true, bx))
+        f_inc(DG_ZONE)
         if zones.size() > i_maxZones
             Zone old = zones.shift()
             if not na(old.bx)
@@ -483,6 +521,7 @@ f_procZoneTf(int i, TfData d, bool isNew, bool enabled) =>
             for j = zones.size() - 1 to 0
                 Zone z = zones.get(j)
                 if z.tf == i and ((z.bull and d.c < z.bot) or (not z.bull and d.c > z.top))
+                    f_inc(DG_INVAL)
                     f_kill(z)
                     zones.remove(j)
         // Nouvelles zones
@@ -597,6 +636,7 @@ if setState == 2
         bool slBrk   = setDir == 1 ? close <= pSl : close >= pSl
         if pendBars > i_pendMax or tpFirst or slBrk or not sessOk
             // ordre annulé : on efface son dessin
+            f_inc(DG_CANCEL)
             strategy.cancel_all()
             setState := 0
             box.delete(bxP)
@@ -608,6 +648,7 @@ if setState == 2
 
 // ── Remplissage : marqueur d'entrée bien visible + boxes pleines
 if evFill
+    f_inc(DG_FILL)
     fillBar := bar_index
     fillPx  := strategy.position_size != 0 ? strategy.position_avg_price : pLim
     alert(syminfo.ticker + (setDir == 1 ? " · ENTRÉE ACHAT" : " · ENTRÉE VENTE") + " à " + f_px(fillPx) + " | SL " + f_px(pSl) + " | TP " + f_px(pTp) + " | R:R 1:" + str.tostring(pRR, "#.##"), alert.freq_once_per_bar_close)
@@ -698,10 +739,12 @@ if setState == 1
         setBars += 1
         bool outZ = setDir == 1 ? ed.c < setZone.bot : ed.c > setZone.top
         if outZ or setBars > i_setupMax
+            f_inc(DG_EXP)
             setState := 0
         else
             bool trig = setDir == 1 ? (ed.evUp == 2 or (i_allowBos and ed.evUp == 1)) : (ed.evDn == 2 or (i_allowBos and ed.evDn == 1))
             if trig
+                f_inc(DG_CHOCH)
                 alert(syminfo.ticker + " · CHoCH de confirmation " + (setDir == 1 ? "haussier" : "baissier") + " en " + f_eName(setEtf) + " (zone " + setZone.kind + " " + f_zName(setZone.tf) + ")", alert.freq_once_per_bar_close)
                 if i_showCh
                     label.new(bar_index, setDir == 1 ? low : high, "CHoCH " + f_eName(setEtf), style = setDir == 1 ? label.style_label_up : label.style_label_down, color = setDir == 1 ? color.new(color.teal, 20) : color.new(color.maroon, 20), textcolor = color.white, size = size.tiny)
@@ -721,7 +764,14 @@ if setState == 1
                 float rr   = not na(risk) and risk > 0 and not na(tp) ? (setDir == 1 ? tp - lim : lim - tp) / risk : na
                 bool slOk   = not na(risk) and risk > 0 and not na(ed.atr) and risk <= i_maxSlAtr * ed.atr
                 bool sideOk = setDir == 1 ? (close > sl and tp > close) : (close < sl and tp < close)
-                bool ok     = slOk and sideOk and not na(rr) and rr >= i_minRR and sessOk and tfOk
+                bool rrOk   = sideOk and not na(rr) and rr >= i_minRR
+                bool ok     = slOk and rrOk and sessOk
+                if not slOk
+                    f_inc(DG_RSL)
+                else if not rrOk
+                    f_inc(DG_RRR)
+                else if not sessOk
+                    f_inc(DG_RSESS)
                 if ok
                     // Taille : risque fixe en % du capital, plafonnée par le levier max
                     float qty    = strategy.equity * i_riskPct / 100.0 / (risk * syminfo.pointvalue)
@@ -747,6 +797,7 @@ if setState == 1
                         // sorties posées immédiatement (actives dès le remplissage)
                         f_exits(setDir, sl, tp, pTp1, i_usePart)
                         setState := 2
+                        f_inc(DG_ORDER)
                         pTf      := setZone.tf
                         pQty     := qty
                         pZoneTxt := setZone.kind + " " + f_zName(setZone.tf)
@@ -767,16 +818,24 @@ if zones.size() > 0
             z.inside  := true
             z.touches += 1
             if z.touches > i_maxTouch
+                f_inc(DG_STALE)
                 f_kill(z)
                 zones.remove(j)
-            else if setState == 0 and strategy.position_size == 0
+            else if setState != 0 or strategy.position_size != 0
+                f_inc(DG_BUSY)
+            else
+                f_inc(DG_TOUCH)
                 TfData zd  = f_zData(z.tf)
                 // Règle des 70 % : la zone doit être en discount (achat) / premium (vente) profond
                 float fib  = z.bull ? zd.bullImpHi - i_fibLvl * (zd.bullImpHi - zd.bullImpLo) : zd.bearImpLo + i_fibLvl * (zd.bearImpHi - zd.bearImpLo)
                 float ref  = i_fibRef == "Milieu de la zone" ? (z.top + z.bot) / 2 : z.bull ? z.top : z.bot
                 bool fibOk = not na(fib) and (z.bull ? ref <= fib : ref >= fib)
                 bool dirOk = z.bull ? allowLong : allowShort
-                if fibOk and dirOk and (na(best) or z.tf < best.tf)
+                if not dirOk
+                    f_inc(DG_TREND)
+                else if not fibOk
+                    f_inc(DG_FIB)
+                else if na(best) or z.tf < best.tf
                     best := z
         else if not ov
             z.inside := false
@@ -784,16 +843,17 @@ if zones.size() > 0
 if not na(best)
     setZone  := best
     setDir   := best.bull ? 1 : -1
-    setEtf   := f_zEntry(best.tf)
+    setEtf   := f_eEff(f_zEntry(best.tf))
     setBars  := 0
     setState := 1
+    f_inc(DG_ARM)
     alert(syminfo.ticker + " · Prix dans la zone " + best.kind + " " + f_zName(best.tf) + (best.bull ? " (achat)" : " (vente)") + " – recherche d'un CHoCH en " + f_eName(setEtf), alert.freq_once_per_bar_close)
 
 // ════════════════════════════════════════════════════════════════════════════════════
 // TABLEAU DE TENDANCE + AVERTISSEMENT UT
 // ════════════════════════════════════════════════════════════════════════════════════
 var table tb   = table.new(position.top_right, 2, 7, bgcolor = color.new(color.black, 25), border_width = 1, border_color = color.new(color.gray, 60))
-var table warn = table.new(position.middle_center, 1, 1)
+var table warn = table.new(position.top_center, 1, 1)
 
 f_row(table t, int r, string name, int tr) =>
     color col = tr == 1 ? color.green : tr == -1 ? color.red : color.gray
@@ -815,7 +875,9 @@ if barstate.islast
         table.cell(tb, 0, 6, "Setup", text_color = color.white, text_size = size.small)
         table.cell(tb, 1, 6, st, text_color = color.white, text_size = size.small)
     if not tfOk
-        table.cell(warn, 0, 0, "⚠ Stratégie conçue pour un graphique 1 minute\nUT actuelle : " + timeframe.period + " — aucune entrée ne sera prise", bgcolor = color.new(color.orange, 10), text_color = color.black, text_size = size.large)
+        table.cell(warn, 0, 0, "⚠ Stratégie conçue pour un graphique 1 minute (5 min maximum)\nUT actuelle : " + chartName + " — les entrées se font sur l'UT du graphique, résultats peu fiables", bgcolor = color.new(color.orange, 10), text_color = color.black, text_size = size.normal)
+    else if chartSec > 60
+        table.cell(warn, 0, 0, "ℹ Graphique " + chartName + " : les entrées prévues en 1m se font en " + chartName, bgcolor = color.new(color.yellow, 30), text_color = color.black, text_size = size.small)
 
 // Fond coloré pendant qu'une position est ouverte
 bgcolor(i_bgPos and setState == 3 ? (setDir == 1 ? color.new(color.green, 92) : color.new(color.red, 92)) : na, title = "Fond position")
@@ -868,7 +930,7 @@ if barstate.islast and i_showDash
         int   ww = wkW.get(i)
         float wp = wkP.get(i)
         color rb = color.new(color.black, 100)
-        f_dc(0, i + 2, f_zName(i) + " → " + f_eName(f_zEntry(i)), rb)
+        f_dc(0, i + 2, f_zName(i) + " → " + f_eName(f_eEff(f_zEntry(i))), rb)
         f_dc(1, i + 2, str.tostring(n), rb)
         f_dc(2, i + 2, str.tostring(w), rb)
         f_dc(3, i + 2, f_wr(w, n), rb)
@@ -892,3 +954,38 @@ if barstate.islast and i_showDash
     f_dc(5, 7, (tR >= 0 ? "+" : "") + str.tostring(tR, "#.##") + "R", f_pc(tR))
     f_dc(6, 7, f_wk(tWN, tWW), tb2)
     f_dc(7, 7, f_sgn(tWP), f_pc(tWP))
+
+// ════════════════════════════════════════════════════════════════════════════════════
+// DIAGNOSTIC : entonnoir des setups (compteurs depuis le début de l'historique)
+// Lecture : si un compteur tombe à 0, l'étape précédente bloque. Ex. beaucoup de
+// « Rejet tendance » → assouplir le filtre ; beaucoup de « Rejet 70 % » → baisser le niveau.
+// ════════════════════════════════════════════════════════════════════════════════════
+var table diag = table.new(position.bottom_left, 2, 18, bgcolor = color.new(color.black, 20), border_width = 1, border_color = color.new(color.gray, 60))
+
+f_dg(int row, string name, int k, color c) =>
+    table.cell(diag, 0, row, name, text_color = color.white, text_size = size.small, text_halign = text.align_left)
+    table.cell(diag, 1, row, str.tostring(dg.get(k)), text_color = color.white, text_size = size.small, bgcolor = c)
+
+if barstate.islast and i_showDiag
+    color cN = color.new(color.black, 100)
+    color cR = color.new(color.red, 55)
+    color cG = color.new(color.green, 50)
+    table.cell(diag, 0, 0, "DIAGNOSTIC DES SETUPS", text_color = color.white, text_size = size.small, bgcolor = color.new(color.blue, 30))
+    table.cell(diag, 1, 0, "Nb", text_color = color.white, text_size = size.small, bgcolor = color.new(color.blue, 30))
+    f_dg(1,  "Zones créées",                    DG_ZONE,   cN)
+    f_dg(2,  "Zones invalidées (clôture)",      DG_INVAL,  cN)
+    f_dg(3,  "Touches de zones fraîches",       DG_TOUCH,  cN)
+    f_dg(4,  "Zones déjà touchées",             DG_STALE,  cN)
+    f_dg(5,  "Ignorées (setup/trade en cours)", DG_BUSY,   cN)
+    f_dg(6,  "Rejet : tendance W/D",            DG_TREND,  cR)
+    f_dg(7,  "Rejet : règle des 70 %",          DG_FIB,    cR)
+    f_dg(8,  "Setups armés",                    DG_ARM,    cG)
+    f_dg(9,  "Expirés sans CHoCH",              DG_EXP,    cR)
+    f_dg(10, "CHoCH de confirmation",           DG_CHOCH,  cG)
+    f_dg(11, "Refus : SL trop large",           DG_RSL,    cR)
+    f_dg(12, "Refus : cible / R:R < min",       DG_RRR,    cR)
+    f_dg(13, "Refus : hors session",            DG_RSESS,  cR)
+    f_dg(14, "Ordres limites posés",            DG_ORDER,  cG)
+    f_dg(15, "Ordres non remplis",              DG_CANCEL, cR)
+    f_dg(16, "Trades exécutés",                 DG_FILL,   cG)
+    table.cell(diag, 0, 17, "UT graphique : " + chartName + " · barres : " + str.tostring(bar_index + 1), text_color = color.gray, text_size = size.tiny)
