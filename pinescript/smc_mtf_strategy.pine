@@ -363,12 +363,15 @@ f_tf(simple int len, float fvgMin, simple int atrLen, int recency, bool reqHL, b
 bool fvgFirst = i_ltfZone == "FVG prioritaire"
 int  idxH     = barstate.isrealtime ? 1 : 0
 int  idxC     = barstate.isrealtime ? 0 : 1
-int  chartSec = timeframe.in_seconds()
+simple int chartSec = timeframe.in_seconds()
 bool tfOk     = chartSec <= 300   // au-delà de 5 min, l'UT d'entrée 5m n'existe plus
 string chartName = timeframe.isminutes ? timeframe.period + "m" : timeframe.period
 
 f_get(simple string tf, simple int len) =>
-    TfData raw = request.security(syminfo.tickerid, tf, f_tf(len, i_fvgMin, i_atrLen, i_recency, i_reqHL, i_liqSw, i_liqFvg, fvgFirst, idxH), lookahead = barmerge.lookahead_off)
+    // Une UT plus petite que celle du graphique n'est jamais demandée (données fausses + calcul très lourd) :
+    // on la remplace par l'UT du graphique.
+    simple string tfx = timeframe.in_seconds(tf) < chartSec ? timeframe.period : tf
+    TfData raw = request.security(syminfo.tickerid, tfx, f_tf(len, i_fvgMin, i_atrLen, i_recency, i_reqHL, i_liqSw, i_liqFvg, fvgFirst, idxH), lookahead = barmerge.lookahead_off)
     var TfData prev  = na
     var int    lastT = na
     TfData out = idxC == 1 ? prev : raw
@@ -516,7 +519,8 @@ f_addZone(float top, float bot, bool bull, int tfi, string kind, int t0) =>
     if not na(top) and not na(bot) and top > bot
         // "inside" initialisé à l'état courant : la formation de la zone n'est pas une touche
         Zone zn = Zone.new(top, bot, bull, tfi, kind, 0, low <= top and high >= bot, true, na, t0)
-        bool show = i_znMode == "Toutes" or (i_znMode == "Sens de la tendance" and (bull ? allowLong : allowShort))
+        // tendance neutre (aucun sens autorisé) → on affiche les deux sens pour ne pas avoir un graphique vide
+        bool show = i_znMode == "Toutes" or (i_znMode == "Sens de la tendance" and (bull ? (allowLong or not allowShort) : (allowShort or not allowLong)))
         if show
             f_drawZone(zn)
         zones.push(zn)
@@ -526,8 +530,17 @@ f_addZone(float top, float bot, bool bull, int tfi, string kind, int t0) =>
             if not na(old.bx)
                 box.delete(old.bx)
 
+f_zSec(int i) =>
+    switch i
+        0 => 86400
+        1 => 43200
+        2 => 14400
+        3 => 3600
+        => 1800
+
 f_procZoneTf(int i, TfData d, bool isNew, bool enabled) =>
-    if enabled and isNew
+    // les zones d'une UT plus petite que le graphique sont ignorées
+    if enabled and isNew and f_zSec(i) >= chartSec
         // Invalidation : clôture de l'UT de la zone au-delà de sa limite opposée
         if zones.size() > 0
             for j = zones.size() - 1 to 0
@@ -880,7 +893,7 @@ if barstate.islast
         f_row(tb, 1, "W", dW.trend)
         f_row(tb, 2, "D", dD.trend)
         f_row(tb, 3, "1H", dH.trend)
-        f_row(tb, 4, "15m", d15.trend)
+        f_row(tb, 4, "15m", 900 >= chartSec ? d15.trend : 0)
         string flt = allowLong ? "Achats" : allowShort ? "Ventes" : "Aucun"
         table.cell(tb, 0, 5, "Filtre", text_color = color.white, text_size = size.tiny)
         table.cell(tb, 1, 5, flt, bgcolor = color.new(allowLong ? color.green : allowShort ? color.red : color.gray, 50), text_color = color.white, text_size = size.tiny)
