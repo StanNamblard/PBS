@@ -24,3 +24,28 @@ Constats :
   TP 3R ou 10R, sessions restreintes.
 
 Reproduire : `python3 sim.py` (fonctions `report(...)`), `python3 grid1.py`, `python3 grid2.py`.
+
+## Mode « Cassure H1 » (suivi de tendance, `donch.py`)
+
+Entrée à la clôture H1 au-delà du plus haut / bas des 50 bougies H1 précédentes, dans le sens EMA 50/200 H1 ;
+stop initial et suiveur = clôture H1 ∓ 3 × ATR(14) H1 ; sortie à la clôture H1 au-delà du canal 20 bougies opposé.
+24h/24, spread déduit.
+
+| Marché | Trades | R moyen / trade |
+|---|---|---|
+| XAUUSD | 611 | +0,131 |
+| GBPJPY | 661 | +0,075 |
+| USDJPY | 673 | +0,036 |
+| AUDJPY | 672 | +0,031 |
+| GBPUSD | 673 | +0,022 |
+| EURJPY | 660 | +0,007 |
+| USDCHF | 644 | -0,019 |
+| AUDUSD | 693 | -0,058 |
+| EURUSD | 688 | -0,064 |
+| USDCAD | 685 | -0,078 |
+| EURGBP | 680 | -0,131 |
+| EURCHF | 625 | -0,186 |
+
+Panier or + JPY (XAUUSD, GBPJPY, USDJPY, AUDJPY, EURJPY) : 3 277 trades, +0,055R/trade, PF 1,13,
+drawdown max 43R ; 1re moitié +0,081R, 2e moitié +0,029R.
+Attention : ce panier a été choisi après avoir vu les résultats (biais de sélection) ; à confirmer en démo.

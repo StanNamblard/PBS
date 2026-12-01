@@ -17,6 +17,7 @@
 //   6) Session, aucune position ouverte, limites journalières respectées → entrée
 //
 //  Modes : Strict (règles d'origine) · Équilibré (recommandé) · Actif · Personnalisé
+//          + Cassure H1 (autre stratégie de suivi de tendance, voir paramètres « 8 »)
 //
 //  Gestion : SL au-delà du FVG (ou de la mèche extrême du retracement) + marge,
 //  BE à +1R, 50 % clôturés à +2R, trailing derrière le dernier creux/sommet M5,
@@ -43,7 +44,8 @@ string M_STRICT = "Strict (règles d'origine)"
 string M_BAL    = "Équilibré (recommandé)"
 string M_ACT    = "Actif"
 string M_CUST   = "Personnalisé"
-string modeIn   = input.string("Équilibré (recommandé)", "Mode", options = ["Strict (règles d'origine)", "Équilibré (recommandé)", "Actif", "Personnalisé"], group = G_MODE, tooltip = "Strict : FVG H1, retracement 70 %, EMA en pente, sans filtres.\nÉquilibré : FVG H1 + M15, retracement 50 %, filtres de précision.\nActif : comme Équilibré avec retracement 30 % et zones gardées plus longtemps.\nPersonnalisé : utilise les réglages marqués (Perso) ci-dessous.")
+string M_BRK    = "Cassure H1 (or / JPY)"
+string modeIn   = input.string("Équilibré (recommandé)", "Mode", options = ["Strict (règles d'origine)", "Équilibré (recommandé)", "Actif", "Personnalisé", "Cassure H1 (or / JPY)"], group = G_MODE, tooltip = "Strict : FVG H1, retracement 70 %, EMA en pente, sans filtres.\nÉquilibré : FVG H1 + M15, retracement 50 %, filtres de précision.\nActif : comme Équilibré avec retracement 30 % et zones gardées plus longtemps.\nPersonnalisé : utilise les réglages marqués (Perso) ci-dessous.\nCassure H1 : autre stratégie (suivi de tendance) — achat/vente quand une bougie H1 clôture au-delà du plus haut/bas des N dernières bougies H1, dans le sens des EMA. Stop suiveur en ATR H1, sortie sur cassure inverse. Positive au backtest 2012-2022 sur l'or et les paires JPY uniquement.")
 
 string h1Tf        = input.timeframe("60", "Unité de temps de contexte (H1)", group = G_H1)
 int    emaFastLen  = input.int(50, "Période EMA rapide", minval = 1, group = G_H1)
@@ -70,6 +72,12 @@ float  partialPct  = input.float(50.0, "% de la position clôturé au niveau par
 float  tpR         = input.float(6.0, "Take profit de sécurité (en R)", minval = 0.5, step = 0.5, group = G_TR)
 int    swingLen    = input.int(2, "Force des creux / sommets M5 du trailing (bougies de chaque côté)", minval = 1, maxval = 10, group = G_TR)
 
+string G_BRK  = "8. Mode Cassure H1"
+int    brkN        = input.int(50, "Cassure : nb de bougies H1 du canal d'entrée", minval = 5, maxval = 300, group = G_BRK)
+int    brkX        = input.int(20, "Cassure : nb de bougies H1 du canal de sortie", minval = 2, maxval = 300, group = G_BRK)
+float  brkAtr      = input.float(3.0, "Cassure : stop initial et suiveur (× ATR 14 H1)", minval = 0.5, step = 0.5, group = G_BRK)
+bool   brkLimits   = input.bool(false, "Cassure : appliquer les heures de session et les limites journalières", group = G_BRK, tooltip = "Désactivé dans le backtest qui a servi à choisir ces réglages (le mode trade 24h/24).")
+
 float  riskUSD     = input.float(100.0, "Montant de 1R pour le backtest ($)", minval = 1.0, step = 10.0, group = G_RISK)
 
 string sessInput   = input.session("0800-2000", "Heures de session", group = G_SESS)
@@ -89,6 +97,7 @@ bool   showLevels  = input.bool(true, "Afficher les trades (zones risque / objec
 bool  isStrict = modeIn == M_STRICT
 bool  isBal    = modeIn == M_BAL
 bool  isAct    = modeIn == M_ACT
+bool  isBrk    = modeIn == M_BRK
 float rPct     = isStrict ? 70.0 : isBal ? 50.0 : isAct ? 30.0 : retracePct
 int   lbH1     = isStrict ? 24 : isBal ? 48 : isAct ? 72 : fvgLookback
 int   cWin     = isStrict ? 12 : isBal ? 24 : isAct ? 36 : confWindow
@@ -166,7 +175,7 @@ f_row(table t, int row, string lbl, string val, color valCol, string ts) =>
 f_h1() =>
     float ef = ta.ema(close, emaFastLen)
     float es = ta.ema(close, emaSlowLen)
-    [time, time_close, time[2], close, high, low, high[2], low[2], ef, es, ef[1], ta.atr(14)]
+    [time, time_close, time[2], close, high, low, high[2], low[2], ef, es, ef[1], ta.atr(14), ta.highest(high, brkN)[1], ta.lowest(low, brkN)[1], ta.highest(high, brkX)[1], ta.lowest(low, brkX)[1]]
 
 // Données M15 (évaluées dans le contexte M15)
 f_m15() =>
@@ -177,7 +186,7 @@ f_newFvg(int dir, int tf, float top, float bot, int leftT, int tfId) =>
     float lvl = dir == 1 ? top - (top - bot) * rPct / 100.0 : bot + (top - bot) * rPct / 100.0
     box  bx = na
     line ln = na
-    if showFvg
+    if showFvg and not isBrk
         color bg = tf == 60 ? (dir == 1 ? colBull : colBear) : (dir == 1 ? colBull15 : colBear15)
         color bd = dir == 1 ? colBullBd : colBearBd
         bx := box.new(left = leftT, top = top, right = time, bottom = bot, xloc = xloc.bar_time, border_color = bd, border_width = 1, border_style = tf == 60 ? line.style_solid : line.style_dashed, bgcolor = bg, text = tf == 60 ? "H1" : "M15", text_size = size.tiny, text_color = bd, text_halign = text.align_right, text_valign = text.align_top)
@@ -204,7 +213,7 @@ f_killFvg(FVG f) =>
 // c.-à-d. quand son heure de clôture est atteinte par la bougie M5 courante. Les valeurs
 // retenues sont mémorisées → aucun repaint, comportement identique historique / temps réel.
 // =====================================================================================
-[hT, hTC, hT2, hC, hH, hL, hH2, hL2, hEF, hES, hEF1, hATR] = request.security(syminfo.tickerid, h1Tf, f_h1(), lookahead = barmerge.lookahead_off)
+[hT, hTC, hT2, hC, hH, hL, hH2, hL2, hEF, hES, hEF1, hATR, hBrkHi, hBrkLo, hExHi, hExLo] = request.security(syminfo.tickerid, h1Tf, f_h1(), lookahead = barmerge.lookahead_off)
 [mT, mTC, mT2, mC, mH, mL, mH2, mL2, mATR] = request.security(syminfo.tickerid, "15", f_m15(), lookahead = barmerge.lookahead_off)
 
 int  chartCloseT = na(time_close) ? time + timeframe.in_seconds() * 1000 : time_close
@@ -402,9 +411,11 @@ if inTrade and bar_index > tEntryBar and strategy.position_size == 0
         float exitPx = strategy.closedtrades.exit_price(strategy.closedtrades - 1)
         // On fige les zones à la barre de sortie
         box.set_right(vRiskBx, bar_index)
-        box.set_right(vRewBx, bar_index)
+        if not na(vRewBx)
+            box.set_right(vRewBx, bar_index)
         line.delete(vSlLn)
-        line.delete(vTpLn)
+        if not na(vTpLn)
+            line.delete(vTpLn)
         // Trait entrée → sortie, coloré selon le résultat
         line.new(tEntryBar, tEntry, bar_index, exitPx, color = lc, style = line.style_dashed, width = 2)
         // Étiquette du résultat au prix de sortie
@@ -456,7 +467,7 @@ bool inSess = not na(time(timeframe.period, sessInput, tzInput))
 // =====================================================================================
 // 9. GESTION DU TRADE EN COURS (décisions à la clôture M5)
 // =====================================================================================
-if inTrade and bar_index > tEntryBar and strategy.position_size != 0
+if inTrade and not isBrk and bar_index > tEntryBar and strategy.position_size != 0
     // Break-even à +1R
     if not tBE
         bool beHit = tDir == 1 ? high >= tEntry + beR * tRisk : low <= tEntry - beR * tRisk
@@ -482,6 +493,19 @@ if inTrade and bar_index > tEntryBar and strategy.position_size != 0
         tClosing := true
         strategy.close(tDir == 1 ? "Long" : "Short", comment = "Inversion H1")
 
+// ---- Gestion du mode Cassure H1 (à chaque clôture H1) ----
+if inTrade and isBrk and bar_index > tEntryBar and strategy.position_size != 0 and newH1 and not tClosing
+    bool chExit = tDir == 1 ? hC < hExLo : hC > hExHi
+    if chExit
+        // Sortie : clôture H1 au-delà du canal opposé
+        tClosing := true
+        strategy.close(tDir == 1 ? "Long" : "Short", comment = "Cassure inverse")
+    else if not na(sATR)
+        // Stop suiveur : clôture H1 ∓ k × ATR H1, ne recule jamais
+        float ns = hC - tDir * brkAtr * sATR
+        if (ns - tCurSL) * tDir > 0
+            tCurSL := ns
+
 // =====================================================================================
 // 10. RETRACEMENT (Q3) ET ARMEMENT DES FVG
 // =====================================================================================
@@ -505,7 +529,7 @@ for f in fvgs
 // =====================================================================================
 // 11. CONFIRMATION M5 (Q4) + FILTRES DE PRÉCISION + CONDITIONS (Q5) → ENTRÉE
 // =====================================================================================
-bool canTrade = trend != 0 and inSess and not dayStopped and not inTrade and strategy.position_size == 0
+bool canTrade = not isBrk and trend != 0 and inSess and not dayStopped and not inTrade and strategy.position_size == 0
 int   sigIdx = -1
 float sigSL  = na
 if canTrade and fvgs.size() > 0
@@ -543,16 +567,31 @@ if canTrade and fvgs.size() > 0
                     sigSL  := sl
                     break
 
-bool longSignal  = false
-bool shortSignal = false
+int    sigDir = 0
+string sigSrc = ""
 if sigIdx >= 0
     FVG f = fvgs.get(sigIdx)
     f.status := 2                                     // FVG tradé → il ne sera plus utilisé
+    sigDir := f.dir
+    sigSrc := f.tf == 60 ? "FVG H1" : "FVG M15"
+
+// ---- Mode Cassure H1 : clôture H1 au-delà du canal, dans le sens des EMA ----
+if isBrk and newH1 and not inTrade and strategy.position_size == 0 and not na(hBrkHi) and not na(hBrkLo) and not na(sATR) and not na(sEF) and not na(sES)
+    bool limOk = not brkLimits or (inSess and not dayStopped)
+    int  bd    = hC > hBrkHi and sEF > sES ? 1 : hC < hBrkLo and sEF < sES ? -1 : 0
+    if limOk and bd != 0
+        sigDir := bd
+        sigSL  := close - bd * brkAtr * sATR
+        sigSrc := "Cassure H1"
+
+bool longSignal  = false
+bool shortSignal = false
+if sigDir != 0
     float risk = math.abs(close - sigSL)
     float qty  = riskUSD / (risk * syminfo.pointvalue * fxRate)
     if qty > 0
         inTrade   := true
-        tDir      := f.dir
+        tDir      := sigDir
         tEntry    := close                            // process_orders_on_close : exécution à la clôture
         tSL0      := sigSL
         tCurSL    := sigSL
@@ -565,14 +604,18 @@ if sigIdx >= 0
         tSumQty   := 0.0
         longSignal  := tDir == 1
         shortSignal := tDir == -1
-        string src = f.tf == 60 ? "FVG H1" : "FVG M15"
+        string src = sigSrc
         strategy.entry(tDir == 1 ? "Long" : "Short", tDir == 1 ? strategy.long : strategy.short, qty = qty, comment = (tDir == 1 ? "Achat " : "Vente ") + src)
         if showLevels
+            vRewBx := na
+            vTpLn  := na
             float rewLvl = close + tDir * partialR * risk
             vRiskBx := box.new(bar_index, math.max(close, sigSL), bar_index + 1, math.min(close, sigSL), border_color = color.new(color.red, 40), border_width = 1, bgcolor = color.new(color.red, 78), text = "Risque 1R", text_size = size.small, text_color = color.new(color.red, 0), text_halign = text.align_left, text_valign = tDir == 1 ? text.align_bottom : text.align_top)
-            vRewBx  := box.new(bar_index, math.max(close, rewLvl), bar_index + 1, math.min(close, rewLvl), border_color = color.new(color.green, 40), border_width = 1, bgcolor = color.new(color.green, 78), text = "Objectif +" + str.tostring(partialR, "#.#") + "R", text_size = size.small, text_color = color.new(color.green, 0), text_halign = text.align_left, text_valign = tDir == 1 ? text.align_top : text.align_bottom)
+            if not isBrk
+                vRewBx  := box.new(bar_index, math.max(close, rewLvl), bar_index + 1, math.min(close, rewLvl), border_color = color.new(color.green, 40), border_width = 1, bgcolor = color.new(color.green, 78), text = "Objectif +" + str.tostring(partialR, "#.#") + "R", text_size = size.small, text_color = color.new(color.green, 0), text_halign = text.align_left, text_valign = tDir == 1 ? text.align_top : text.align_bottom)
             vSlLn   := line.new(bar_index, sigSL, bar_index + 1, sigSL, color = color.new(color.red, 0), width = 2)
-            vTpLn   := line.new(bar_index, close + tDir * tpR * risk, bar_index + 1, close + tDir * tpR * risk, color = color.new(color.green, 30), style = line.style_dotted, width = 1)
+            if not isBrk
+                vTpLn   := line.new(bar_index, close + tDir * tpR * risk, bar_index + 1, close + tDir * tpR * risk, color = color.new(color.green, 30), style = line.style_dotted, width = 1)
             label.new(bar_index, close, (tDir == 1 ? "▲ ACHAT " : "▼ VENTE ") + str.tostring(close, format.mintick), style = tDir == 1 ? label.style_label_up : label.style_label_down, yloc = yloc.price, color = tDir == 1 ? color.new(color.green, 0) : color.new(color.red, 0), textcolor = color.white, size = size.normal)
         evEntry  := true
         msgEntry := "ENTRÉE " + (tDir == 1 ? "ACHAT " : "VENTE ") + syminfo.ticker + " (" + src + ") @ " + str.tostring(close, format.mintick) + " | SL " + str.tostring(sigSL, format.mintick) + " | 1R = " + str.tostring(risk, format.mintick)
@@ -581,7 +624,9 @@ if sigIdx >= 0
 // 12. ORDRES DE SORTIE (mis à jour à chaque bougie)
 //     « Partiel » : X % à +2R (ou SL)   ·   « Sortie » : le reste au TP 6R (ou SL / trailing)
 // =====================================================================================
-if inTrade
+if inTrade and isBrk
+    strategy.exit("Sortie", tDir == 1 ? "Long" : "Short", stop = tCurSL, comment_loss = "Stop suiveur")
+if inTrade and not isBrk
     string eid = tDir == 1 ? "Long" : "Short"
     float  pp  = tEntry + tDir * partialR * tRisk
     float  tp  = tEntry + tDir * tpR * tRisk
@@ -609,10 +654,12 @@ plot(showEma ? sES : na, "EMA lente H1", color = color.new(color.purple, 0), lin
 // Mise à jour du dessin du trade en cours : les zones s'allongent, la ligne de SL suit le stop
 if showLevels and inTrade
     box.set_right(vRiskBx, bar_index + 1)
-    box.set_right(vRewBx, bar_index + 1)
+    if not na(vRewBx)
+        box.set_right(vRewBx, bar_index + 1)
     line.set_xy2(vSlLn, bar_index + 1, tCurSL)
     line.set_y1(vSlLn, tCurSL)
-    line.set_x2(vTpLn, bar_index + 1)
+    if not na(vTpLn)
+        line.set_x2(vTpLn, bar_index + 1)
 
 // =====================================================================================
 // 14. TABLEAU DE BORD
@@ -637,7 +684,7 @@ if barstate.islast or barstate.islastconfirmedhistory or barstate.isrealtime
     color  trCol  = trend == 1 ? cGreen : trend == -1 ? cRed : color.new(color.gray, 0)
     string stTxt  = inTrade ? "En position" + (tDir == 1 ? " (achat)" : " (vente)") : dayStopped ? "Journée stoppée" : inSess ? "En attente" : "En attente (hors session)"
     color  stCol  = inTrade ? color.new(color.aqua, 0) : dayStopped ? color.new(color.orange, 0) : cTxt
-    string mdTxt  = (isStrict ? "Strict" : isBal ? "Équilibré" : isAct ? "Actif" : "Perso") + " · " + str.tostring(rPct, "#") + " % · " + (withM15 ? "H1+M15" : "H1")
+    string mdTxt  = isBrk ? "Cassure H1 · " + str.tostring(brkN) + "/" + str.tostring(brkX) + " · stop " + str.tostring(brkAtr, "#.#") + " ATR" : (isStrict ? "Strict" : isBal ? "Équilibré" : isAct ? "Actif" : "Perso") + " · " + str.tostring(rPct, "#") + " % · " + (withM15 ? "H1+M15" : "H1")
 
     // --- Résultat global (en gros) ---
     table.cell(tbl, 0, 0, "TOTAL", text_color = color.new(color.silver, 0), text_size = ts, text_halign = text.align_left)
