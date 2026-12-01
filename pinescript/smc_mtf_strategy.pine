@@ -43,7 +43,6 @@ i_maxZones = input.int(40, "Nombre max de zones actives", minval = 5, maxval = 1
 // ── Entrée
 i_allowBos = input.bool(false, "Accepter aussi un BOS LTF (pas seulement un CHoCH)", group = G_EN)
 i_ltfZone  = input.string("FVG prioritaire", "Zone d'entrée créée par le CHoCH", options = ["FVG prioritaire", "Order Block uniquement"], group = G_EN)
-i_entryTp  = input.string("Limite (retour dans le FVG/OB)", "Type d'entrée", options = ["Limite (retour dans le FVG/OB)", "Marché à la confirmation du CHoCH"], group = G_EN, tooltip = "Limite : meilleur R:R, mais l'ordre n'est rempli que si le prix revient dans le FVG/OB du CHoCH (les mouvements directs sont manqués). Marché : entrée à la clôture de la bougie du CHoCH, capte les mouvements directs, SL plus large donc R:R plus faible.")
 i_entryAt  = input.string("Début de la zone", "Prix de l'ordre limite", options = ["Début de la zone", "50 % de la zone"], group = G_EN)
 i_setupMax = input.int(40, "Expiration du setup (barres de l'UT d'entrée)", minval = 1, group = G_EN)
 i_pendMax  = input.int(12, "Expiration de l'ordre limite (barres de l'UT d'entrée)", minval = 1, group = G_EN)
@@ -585,7 +584,6 @@ var float  fillPx    = na
 var box   bxP    = na         // zone verte : entrée → TP
 var box   bxR    = na         // zone rouge : entrée → SL
 var label lbPend = na         // ordre limite en attente
-var line  lnPend = na         // prix de l'ordre limite en attente
 
 // Statistiques par UT de zone (index 0..4) : depuis le début et semaine en cours
 var array<int>   stN = array.new<int>(5, 0)
@@ -653,11 +651,12 @@ if setState == 2
             f_inc(DG_CANCEL)
             strategy.cancel_all()
             setState := 0
-            line.delete(lnPend)
+            box.delete(bxP)
+            box.delete(bxR)
             label.delete(lbPend)
         else if i_showTr
-            line.set_x2(lnPend, bar_index)
-            label.set_x(lbPend, bar_index)
+            box.set_right(bxP, bar_index + 5)
+            box.set_right(bxR, bar_index + 5)
 
 // ── Remplissage : marqueur d'entrée bien visible + boxes pleines
 if evFill
@@ -667,12 +666,20 @@ if evFill
     alert(syminfo.ticker + (setDir == 1 ? " · ENTRÉE ACHAT" : " · ENTRÉE VENTE") + " à " + f_px(fillPx) + " | SL " + f_px(pSl) + " | TP " + f_px(pTp) + " | R:R 1:" + str.tostring(pRR, "#.##"), alert.freq_once_per_bar_close)
     if i_showTr
         label.delete(lbPend)
-        line.delete(lnPend)
         string side = setDir == 1 ? "▲ ACHAT" : "▼ VENTE"
         label.new(bar_index, setDir == 1 ? low : high, side, style = setDir == 1 ? label.style_label_up : label.style_label_down, color = setDir == 1 ? color.new(color.green, 10) : color.new(color.red, 10), textcolor = color.white, size = size.small, tooltip = side + " · " + pZoneTxt + "\nEntrée " + f_px(fillPx) + "\nSL " + f_px(pSl) + "\nTP " + f_px(pTp) + "\nR:R 1:" + str.tostring(pRR, "#.##"))
-        // boxes TP / SL dessinées seulement quand la position existe vraiment
-        bxP := box.new(bar_index, math.max(fillPx, pTp), bar_index, math.min(fillPx, pTp), border_color = color.new(color.green, 50), bgcolor = color.new(color.green, 85), text = "TP " + str.tostring(pRR, "#.#") + "R", text_color = color.new(color.green, 20), text_size = size.tiny, text_halign = text.align_left)
-        bxR := box.new(bar_index, math.max(fillPx, pSl), bar_index, math.min(fillPx, pSl), border_color = color.new(color.red, 50), bgcolor = color.new(color.red, 85), text = "SL", text_color = color.new(color.red, 20), text_size = size.tiny, text_halign = text.align_left)
+        box.set_left(bxP, bar_index)
+        box.set_left(bxR, bar_index)
+        box.set_right(bxP, bar_index)
+        box.set_right(bxR, bar_index)
+        box.set_top(bxP, math.max(fillPx, pTp))
+        box.set_bottom(bxP, math.min(fillPx, pTp))
+        box.set_top(bxR, math.max(fillPx, pSl))
+        box.set_bottom(bxR, math.min(fillPx, pSl))
+        box.set_border_style(bxP, line.style_solid)
+        box.set_border_style(bxR, line.style_solid)
+        box.set_bgcolor(bxP, color.new(color.green, 85))
+        box.set_bgcolor(bxR, color.new(color.red, 85))
 
 // ── ÉTAT 3 : gestion de la position
 if setState == 3
@@ -759,9 +766,6 @@ if setState == 1
                 float lim = na
                 if not na(zT) and not na(zB)
                     lim := i_entryAt == "50 % de la zone" ? (zT + zB) / 2 : setDir == 1 ? zT : zB
-                bool isMkt = i_entryTp == "Marché à la confirmation du CHoCH"
-                if isMkt
-                    lim := close
                 // SL : derrière le swing qui a produit le CHoCH + buffer
                 float buf  = i_bufMode == "Ticks" ? i_bufTicks * syminfo.mintick : i_bufAtr / 100.0 * ed.atr
                 float sl   = setDir == 1 ? ed.bullImpLo - buf : ed.bearImpHi + buf
@@ -801,7 +805,7 @@ if setState == 1
                         trailArmed := false
                         pendBars   := 0
                         ctPlace    := strategy.closedtrades
-                        strategy.entry(eid, setDir == 1 ? strategy.long : strategy.short, qty = qty, limit = isMkt ? na : lim, comment = (setDir == 1 ? "Achat " : "Vente ") + setZone.kind + " " + f_zName(setZone.tf))
+                        strategy.entry(eid, setDir == 1 ? strategy.long : strategy.short, qty = qty, limit = lim, comment = (setDir == 1 ? "Achat " : "Vente ") + setZone.kind + " " + f_zName(setZone.tf))
                         // sorties posées immédiatement (actives dès le remplissage)
                         f_exits(setDir, sl, tp, pTp1, i_usePart)
                         setState := 2
@@ -812,9 +816,9 @@ if setState == 1
                         tradePnl := 0.0
                         if i_showTr
                             // boxes en pointillés tant que l'ordre limite n'est pas rempli
-                            if not isMkt
-                                lnPend := line.new(bar_index, lim, bar_index + 1, lim, color = color.new(color.blue, 30), style = line.style_dashed, width = 1)
-                                lbPend := label.new(bar_index, lim, "⏳ ordre en attente", style = label.style_label_left, color = color.new(color.blue, 70), textcolor = color.white, size = size.tiny, tooltip = (setDir == 1 ? "Achat" : "Vente") + " limite @ " + f_px(lim) + " (pas encore rempli)\nSL " + f_px(sl) + " · TP " + f_px(tp) + " · " + str.tostring(rr, "#.##") + "R")
+                            bxP    := box.new(bar_index, math.max(lim, tp), bar_index + 5, math.min(lim, tp), border_color = color.new(color.green, 50), border_style = line.style_dashed, bgcolor = color.new(color.green, 90), text = "TP " + str.tostring(rr, "#.#") + "R", text_color = color.new(color.green, 20), text_size = size.tiny, text_halign = text.align_left)
+                            bxR    := box.new(bar_index, math.max(lim, sl), bar_index + 5, math.min(lim, sl), border_color = color.new(color.red, 50), border_style = line.style_dashed, bgcolor = color.new(color.red, 90), text = "SL", text_color = color.new(color.red, 20), text_size = size.tiny, text_halign = text.align_left)
+                            lbPend := label.new(bar_index, lim, "⏳", style = label.style_label_right, color = color.new(color.blue, 30), textcolor = color.white, size = size.tiny, tooltip = (setDir == 1 ? "Achat" : "Vente") + " limite @ " + f_px(lim) + "\nSL " + f_px(sl) + " · TP " + f_px(tp) + " · " + str.tostring(rr, "#.##") + "R")
 
 // ── ÉTAT 0 : détection des touches de zones (prix 1 min) et armement du setup
 Zone best = na
