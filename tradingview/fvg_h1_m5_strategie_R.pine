@@ -43,7 +43,8 @@ string M_STRICT = "Strict (règles d'origine)"
 string M_BAL    = "Équilibré (recommandé)"
 string M_ACT    = "Actif"
 string M_CUST   = "Personnalisé"
-string modeIn   = input.string("Équilibré (recommandé)", "Mode", options = ["Strict (règles d'origine)", "Équilibré (recommandé)", "Actif", "Personnalisé"], group = G_MODE, tooltip = "Strict : FVG H1, retracement 70 %, EMA en pente, sans filtres.\nÉquilibré : FVG H1 + M15, retracement 50 %, filtres de précision.\nActif : comme Équilibré avec retracement 30 % et zones gardées plus longtemps.\nPersonnalisé : utilise les réglages marqués (Perso) ci-dessous.")
+string M_PRU    = "Prudent (meilleur au backtest)"
+string modeIn   = input.string("Prudent (meilleur au backtest)", "Mode", options = ["Prudent (meilleur au backtest)", "Strict (règles d'origine)", "Équilibré (recommandé)", "Actif", "Personnalisé"], group = G_MODE, tooltip = "Prudent : FVG H1 seulement, 1er retour dans la zone uniquement, SL large (1,7 à 2 ATR H1), sans break-even — le moins mauvais sur 10 ans de backtest.\nStrict : FVG H1, retracement 70 %, EMA en pente, sans filtres.\nÉquilibré : FVG H1 + M15, retracement 50 %, filtres de précision.\nActif : comme Équilibré avec retracement 30 % et zones gardées plus longtemps.\nPersonnalisé : utilise les réglages marqués (Perso) ci-dessous.")
 
 string h1Tf        = input.timeframe("60", "Unité de temps de contexte (H1)", group = G_H1)
 int    emaFastLen  = input.int(50, "Période EMA rapide", minval = 1, group = G_H1)
@@ -53,17 +54,19 @@ float  retracePct  = input.float(70.0, "(Perso) Retracement minimal dans le FVG 
 int    fvgLookback = input.int(24, "(Perso) Bougies H1 analysées (âge max d'un FVG)", minval = 1, maxval = 500, group = G_H1)
 bool   needSlope   = input.bool(true, "(Perso) Exiger la pente de l'EMA rapide", group = G_H1)
 bool   useM15      = input.bool(false, "(Perso) Utiliser aussi les FVG M15 (dans le sens H1)", group = G_H1)
+bool   firstTouchIn = input.bool(false, "(Perso) Un seul retour par FVG (zone abandonnée si pas de confirmation)", group = G_H1)
 
 int    confLen     = input.int(3, "Nombre de bougies M5 pour la cassure", minval = 1, maxval = 50, group = G_M5)
 int    confWindow  = input.int(12, "(Perso) Délai max. de confirmation après le retracement (bougies M5)", minval = 1, maxval = 200, group = G_M5)
 
 float  minEmaGapAtr = input.float(0.10, "Écart min. entre les EMA H1 (× ATR H1) — anti-range", minval = 0.0, step = 0.05, group = G_PREC)
 bool   strongCandle = input.bool(true, "Bougie de confirmation franche (corps ≥ 40 %, clôture dans le bon tiers)", group = G_PREC)
-float  minStopAtrM5 = input.float(1.0, "Distance min. du SL (× ATR M5) — évite les SL trop serrés", minval = 0.0, step = 0.1, group = G_PREC, tooltip = "0 = désactivé. Si le SL calculé est plus proche, il est éloigné à cette distance.")
-float  maxStopAtrH1 = input.float(1.5, "Distance max. du SL (× ATR H1) — évite les SL trop larges", minval = 0.0, step = 0.1, group = G_PREC, tooltip = "0 = désactivé. Au-delà, le trade n'est pas pris.")
+float  minStopH1    = input.float(0.3, "Distance min. du SL (× ATR H1) — évite les SL trop serrés", minval = 0.0, step = 0.1, group = G_PREC, tooltip = "0 = désactivé. Si le SL calculé est plus proche, il est éloigné à cette distance. (Mode Prudent : 1,7)")
+float  maxStopAtrH1 = input.float(1.5, "Distance max. du SL (× ATR H1) — évite les SL trop larges", minval = 0.0, step = 0.1, group = G_PREC, tooltip = "0 = désactivé. Au-delà, le trade n'est pas pris. (Mode Prudent : 2,0)")
 float  roomR        = input.float(2.0, "Espace libre min. jusqu'à la zone opposée (en R)", minval = 0.0, step = 0.5, group = G_PREC, tooltip = "0 = désactivé. Pas d'entrée si un FVG opposé valide se trouve avant ce nombre de R.")
 
 float  slMarginAtr = input.float(0.10, "Marge du SL (× ATR 14 M5)", minval = 0.0, step = 0.05, group = G_TR)
+bool   beOnIn      = input.bool(true, "Activer le break-even (désactivé en mode Prudent)", group = G_TR)
 float  beR         = input.float(1.0, "Déclenchement du break-even (en R)", minval = 0.1, step = 0.1, group = G_TR)
 float  partialR    = input.float(2.0, "Niveau de la clôture partielle (en R)", minval = 0.1, step = 0.1, group = G_TR)
 float  partialPct  = input.float(50.0, "% de la position clôturé au niveau partiel", minval = 1.0, maxval = 99.0, step = 5.0, group = G_TR)
@@ -83,18 +86,23 @@ string tableSize   = input.string("Normal", "Taille du tableau", options = ["Pet
 bool   showFvg     = input.bool(true, "Afficher les FVG", group = G_UI)
 bool   hideDead    = input.bool(false, "Supprimer les FVG invalidés / tradés (sinon ils deviennent gris)", group = G_UI)
 bool   showEma     = input.bool(true, "Afficher les EMA H1", group = G_UI)
-bool   showLevels  = input.bool(true, "Afficher les lignes Entrée / SL / BE / Partiel / TP", group = G_UI)
+bool   showLevels  = input.bool(true, "Afficher les trades (zones risque / objectif, étiquettes)", group = G_UI)
 
 // ---- Réglages effectifs selon le mode ----
 bool  isStrict = modeIn == M_STRICT
 bool  isBal    = modeIn == M_BAL
 bool  isAct    = modeIn == M_ACT
-float rPct     = isStrict ? 70.0 : isBal ? 50.0 : isAct ? 30.0 : retracePct
-int   lbH1     = isStrict ? 24 : isBal ? 48 : isAct ? 72 : fvgLookback
-int   cWin     = isStrict ? 12 : isBal ? 24 : isAct ? 36 : confWindow
-bool  slopeReq = isStrict ? true : (isBal or isAct) ? false : needSlope
-bool  withM15  = isStrict ? false : (isBal or isAct) ? true : useM15
+bool  isPru    = modeIn == M_PRU
+float rPct     = isStrict ? 70.0 : (isBal or isPru) ? 50.0 : isAct ? 30.0 : retracePct
+int   lbH1     = isStrict ? 24 : (isBal or isPru) ? 48 : isAct ? 72 : fvgLookback
+int   cWin     = isStrict ? 12 : (isBal or isPru) ? 24 : isAct ? 36 : confWindow
+bool  slopeReq = isStrict ? true : (isBal or isAct or isPru) ? false : needSlope
+bool  withM15  = (isStrict or isPru) ? false : (isBal or isAct) ? true : useM15
+bool  firstT   = isPru ? true : (isStrict or isBal or isAct) ? false : firstTouchIn
 bool  usePrec  = not isStrict
+bool  beActive = isPru ? false : beOnIn
+float minStopE = isPru ? 1.7 : minStopH1
+float maxStopE = isPru ? 2.0 : maxStopAtrH1
 float gapAtr   = usePrec ? minEmaGapAtr : 0.0
 // Âge max des FVG M15 = même durée que pour le H1
 int   lbM15    = math.max(1, math.round(lbH1 * timeframe.in_seconds(h1Tf) / 900.0))
@@ -301,6 +309,12 @@ var float tSumW     = 0.0     // somme des (R de chaque morceau × quantité)
 var float tSumQty   = 0.0     // somme des quantités clôturées
 var int   lastClosed = 0
 
+// Dessin du trade en cours (style « outil Position longue / courte »)
+var box   vRiskBx  = na      // zone rouge : entrée → SL initial (1R)
+var box   vRewBx   = na      // zone verte : entrée → objectif +2R
+var line  vSlLn    = na      // SL actuel (bouge avec le BE / trailing)
+var line  vTpLn    = na      // TP de sécurité
+
 // Flags d'alertes de la bougie
 bool   evNewFvg   = false
 bool   evTouch    = false
@@ -392,7 +406,17 @@ if inTrade and bar_index > tEntryBar and strategy.position_size == 0
     float r = tSumQty > 0 ? math.round(tSumW / tSumQty, 2) : 0.0
     // Label de sortie
     color lc = r > 0 ? color.new(color.green, 0) : r < 0 ? color.new(color.red, 0) : color.new(color.gray, 0)
-    label.new(bar_index, high, f_fmtR(r), yloc = yloc.abovebar, style = label.style_label_down, color = lc, textcolor = color.white, size = size.normal)
+    if showLevels
+        float exitPx = strategy.closedtrades.exit_price(strategy.closedtrades - 1)
+        // On fige les zones à la barre de sortie
+        box.set_right(vRiskBx, bar_index)
+        box.set_right(vRewBx, bar_index)
+        line.delete(vSlLn)
+        line.delete(vTpLn)
+        // Trait entrée → sortie, coloré selon le résultat
+        line.new(tEntryBar, tEntry, bar_index, exitPx, color = lc, style = line.style_dashed, width = 2)
+        // Étiquette du résultat au prix de sortie
+        label.new(bar_index, exitPx, "SORTIE " + f_fmtR(r), style = label.style_label_left, color = lc, textcolor = color.white, size = size.normal)
     // Statistiques globales
     totalR  += r
     nTrades += 1
@@ -442,7 +466,7 @@ bool inSess = not na(time(timeframe.period, sessInput, tzInput))
 // =====================================================================================
 if inTrade and bar_index > tEntryBar and strategy.position_size != 0
     // Break-even à +1R
-    if not tBE
+    if beActive and not tBE
         bool beHit = tDir == 1 ? high >= tEntry + beR * tRisk : low <= tEntry - beR * tRisk
         if beHit
             tBE    := true
@@ -474,6 +498,9 @@ for f in fvgs
         // Fenêtre de confirmation dépassée → on attend un nouveau retracement
         if f.armed and bar_index - f.armBar > cWin
             f.armed := false
+            if firstT
+                f.status := 3                         // un seul retour autorisé : zone abandonnée
+                continue
         bool touched = f.dir == 1 ? low <= f.lvl : high >= f.lvl
         if f.armed
             f.extreme := f.dir == 1 ? math.min(f.extreme, low) : math.max(f.extreme, high)
@@ -507,13 +534,13 @@ if canTrade and fvgs.size() > 0
                 float mrg = slMarginAtr * atrM5
                 float sl  = f.dir == 1 ? math.min(f.bot, f.extreme) - mrg : math.max(f.top, f.extreme) + mrg
                 // SL trop serré → éloigné à la distance minimale
-                if usePrec and minStopAtrM5 > 0 and (close - sl) * f.dir < minStopAtrM5 * atrM5
-                    sl := close - f.dir * minStopAtrM5 * atrM5
+                if usePrec and minStopE > 0 and not na(sATR) and (close - sl) * f.dir < minStopE * sATR
+                    sl := close - f.dir * minStopE * sATR
                 float risk = (close - sl) * f.dir
                 bool  ok   = risk > 0
                 // SL trop large → trade refusé
-                if ok and usePrec and maxStopAtrH1 > 0 and not na(sATR)
-                    ok := risk <= maxStopAtrH1 * sATR
+                if ok and usePrec and maxStopE > 0 and not na(sATR)
+                    ok := risk <= maxStopE * sATR
                 // Espace libre jusqu'à la prochaine zone opposée
                 if ok and usePrec and roomR > 0
                     float target = close + f.dir * roomR * risk
@@ -551,6 +578,13 @@ if sigIdx >= 0
         shortSignal := tDir == -1
         string src = f.tf == 60 ? "FVG H1" : "FVG M15"
         strategy.entry(tDir == 1 ? "Long" : "Short", tDir == 1 ? strategy.long : strategy.short, qty = qty, comment = (tDir == 1 ? "Achat " : "Vente ") + src)
+        if showLevels
+            float rewLvl = close + tDir * partialR * risk
+            vRiskBx := box.new(bar_index, math.max(close, sigSL), bar_index + 1, math.min(close, sigSL), border_color = color.new(color.red, 40), border_width = 1, bgcolor = color.new(color.red, 78), text = "Risque 1R", text_size = size.small, text_color = color.new(color.red, 0), text_halign = text.align_left, text_valign = tDir == 1 ? text.align_bottom : text.align_top)
+            vRewBx  := box.new(bar_index, math.max(close, rewLvl), bar_index + 1, math.min(close, rewLvl), border_color = color.new(color.green, 40), border_width = 1, bgcolor = color.new(color.green, 78), text = "Objectif +" + str.tostring(partialR, "#.#") + "R", text_size = size.small, text_color = color.new(color.green, 0), text_halign = text.align_left, text_valign = tDir == 1 ? text.align_top : text.align_bottom)
+            vSlLn   := line.new(bar_index, sigSL, bar_index + 1, sigSL, color = color.new(color.red, 0), width = 2)
+            vTpLn   := line.new(bar_index, close + tDir * tpR * risk, bar_index + 1, close + tDir * tpR * risk, color = color.new(color.green, 30), style = line.style_dotted, width = 1)
+            label.new(bar_index, close, (tDir == 1 ? "▲ ACHAT " : "▼ VENTE ") + str.tostring(close, format.mintick), style = tDir == 1 ? label.style_label_up : label.style_label_down, yloc = yloc.price, color = tDir == 1 ? color.new(color.green, 0) : color.new(color.red, 0), textcolor = color.white, size = size.normal)
         evEntry  := true
         msgEntry := "ENTRÉE " + (tDir == 1 ? "ACHAT " : "VENTE ") + syminfo.ticker + " (" + src + ") @ " + str.tostring(close, format.mintick) + " | SL " + str.tostring(sigSL, format.mintick) + " | 1R = " + str.tostring(risk, format.mintick)
 
@@ -583,17 +617,13 @@ if fvgs.size() > 0
 plot(showEma ? sEF : na, "EMA rapide H1", color = color.new(color.orange, 0), linewidth = 2)
 plot(showEma ? sES : na, "EMA lente H1", color = color.new(color.purple, 0), linewidth = 2)
 
-// Flèches d'entrée
-plotshape(longSignal, "Entrée achat", style = shape.arrowup, location = location.belowbar, color = color.new(color.lime, 0), size = size.normal, text = "ACHAT")
-plotshape(shortSignal, "Entrée vente", style = shape.arrowdown, location = location.abovebar, color = color.new(color.red, 0), size = size.normal, text = "VENTE")
-
-// Lignes du trade en cours
-bool showT = showLevels and inTrade
-plot(showT ? tEntry : na, "Entrée", color = color.new(color.blue, 0), linewidth = 1, style = plot.style_linebr)
-plot(showT ? tCurSL : na, "Stop loss", color = color.new(color.red, 0), linewidth = 2, style = plot.style_linebr)
-plot(showT and not tBE ? tEntry + tDir * beR * tRisk : na, "Déclenchement break-even", color = color.new(color.orange, 0), linewidth = 1, style = plot.style_linebr)
-plot(showT and not tPartial ? tEntry + tDir * partialR * tRisk : na, "Clôture partielle", color = color.new(color.teal, 0), linewidth = 1, style = plot.style_linebr)
-plot(showT ? tEntry + tDir * tpR * tRisk : na, "TP de sécurité", color = color.new(color.green, 0), linewidth = 1, style = plot.style_linebr)
+// Mise à jour du dessin du trade en cours : les zones s'allongent, la ligne de SL suit le stop
+if showLevels and inTrade
+    box.set_right(vRiskBx, bar_index + 1)
+    box.set_right(vRewBx, bar_index + 1)
+    line.set_xy2(vSlLn, bar_index + 1, tCurSL)
+    line.set_y1(vSlLn, tCurSL)
+    line.set_x2(vTpLn, bar_index + 1)
 
 // =====================================================================================
 // 14. TABLEAU DE BORD
@@ -618,7 +648,7 @@ if barstate.islast or barstate.islastconfirmedhistory or barstate.isrealtime
     color  trCol  = trend == 1 ? cGreen : trend == -1 ? cRed : color.new(color.gray, 0)
     string stTxt  = inTrade ? "En position" + (tDir == 1 ? " (achat)" : " (vente)") : dayStopped ? "Journée stoppée" : inSess ? "En attente" : "En attente (hors session)"
     color  stCol  = inTrade ? color.new(color.aqua, 0) : dayStopped ? color.new(color.orange, 0) : cTxt
-    string mdTxt  = (isStrict ? "Strict" : isBal ? "Équilibré" : isAct ? "Actif" : "Perso") + " · " + str.tostring(rPct, "#") + " % · " + (withM15 ? "H1+M15" : "H1")
+    string mdTxt  = (isPru ? "Prudent" : isStrict ? "Strict" : isBal ? "Équilibré" : isAct ? "Actif" : "Perso") + " · " + str.tostring(rPct, "#") + " % · " + (withM15 ? "H1+M15" : "H1")
 
     // --- Résultat global (en gros) ---
     table.cell(tbl, 0, 0, "TOTAL", text_color = color.new(color.silver, 0), text_size = ts, text_halign = text.align_left)
