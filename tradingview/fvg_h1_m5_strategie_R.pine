@@ -88,6 +88,7 @@ float  protectPct  = input.float(50.0, "Protection des gains : arrêt si R du jo
 
 string tablePos    = input.string("Haut droite", "Position du tableau", options = ["Haut gauche", "Haut centre", "Haut droite", "Milieu droite", "Bas gauche", "Bas droite"], group = G_UI)
 string tableSize   = input.string("Très petit", "Taille du tableau", options = ["Très petit", "Petit", "Normal", "Grand"], group = G_UI)
+bool   tableCompact = input.bool(true, "Tableau compact (lignes essentielles seulement)", group = G_UI)
 bool   showFvg     = input.bool(true, "Afficher les FVG", group = G_UI)
 bool   hideDead    = input.bool(false, "Supprimer les FVG invalidés / tradés (sinon ils deviennent gris)", group = G_UI)
 bool   showEma     = input.bool(true, "Afficher les EMA H1", group = G_UI)
@@ -687,33 +688,53 @@ if barstate.islast or barstate.islastconfirmedhistory or barstate.isrealtime
     string mdTxt  = isBrk ? "Cassure H1 · " + str.tostring(brkN) + "/" + str.tostring(brkX) + " · stop " + str.tostring(brkAtr, "#.#") + " ATR" : (isStrict ? "Strict" : isBal ? "Équilibré" : isAct ? "Actif" : "Perso") + " · " + str.tostring(rPct, "#") + " % · " + (withM15 ? "H1+M15" : "H1")
 
     // --- Résultat global (en gros) ---
+    table.clear(tbl, 0, 0, 1, 21)
     table.cell(tbl, 0, 0, "TOTAL", text_color = color.new(color.silver, 0), text_size = ts, text_halign = text.align_left)
     table.cell(tbl, 1, 0, f_fmtR(totalR), text_color = cTotal, text_size = f_bigSize(tableSize), text_halign = text.align_right)
-    f_row(tbl, 1, "Total en $ (1R = " + str.tostring(riskUSD, "#.##") + " $)", f_fmtUSD(totalR * riskUSD), cTotal, ts)
-    f_row(tbl, 2, "Net testeur (avec frais)", f_fmtUSD(strategy.netprofit), cNet, ts)
-    // --- Gains / pertes ---
-    f_row(tbl, 3, "Gains cumulés", f_fmtR(sumWinR) + "  (" + f_fmtUSD(sumWinR * riskUSD) + ")", cGreen, ts)
-    f_row(tbl, 4, "Pertes cumulées", f_fmtR(sumLossR) + "  (" + f_fmtUSD(sumLossR * riskUSD) + ")", cRed, ts)
-    f_row(tbl, 5, "Facteur de profit", na(pf) ? (sumWinR > 0 ? "∞" : "—") : str.tostring(pf, "#.##"), cTxt, ts)
-    // --- Trades ---
-    f_row(tbl, 6, "Trades pris", str.tostring(nTrades), cTxt, ts)
-    f_row(tbl, 7, "Gagnants / Perdants / BE", str.tostring(nWins) + " / " + str.tostring(nLosses) + " / " + str.tostring(nBE), cTxt, ts)
-    f_row(tbl, 8, "% gagnants", str.tostring(winPct, "#.#") + " %", cTxt, ts)
-    f_row(tbl, 9, "Gain moyen", f_fmtR(avgW), cGreen, ts)
-    f_row(tbl, 10, "Perte moyenne", f_fmtR(avgL), cRed, ts)
-    f_row(tbl, 11, "Espérance par trade", f_fmtR(expect), expect > 0 ? cGreen : expect < 0 ? cRed : cTxt, ts)
-    f_row(tbl, 12, "Meilleur trade", na(bestR) ? "—" : f_fmtR(bestR), cGreen, ts)
-    f_row(tbl, 13, "Pire trade", na(worstR) ? "—" : f_fmtR(worstR), cRed, ts)
-    f_row(tbl, 14, "Pire série de pertes", str.tostring(maxLossStreak), cTxt, ts)
-    f_row(tbl, 15, "Drawdown max", maxDDR > 0 ? "-" + str.tostring(math.round(maxDDR, 2), "#.##") + "R" : "0R", cRed, ts)
-    // --- Journée & état ---
-    f_row(tbl, 16, "R du jour", f_fmtR(dayR), cDay, ts)
-    f_row(tbl, 17, "Aujourd'hui", str.tostring(dayTrades) + " trade(s) · " + str.tostring(dayLosses) + "/" + str.tostring(maxLossDay) + " pertes", cTxt, ts)
-    f_row(tbl, 18, "Tendance H1", trTxt, trCol, ts)
-    f_row(tbl, 19, "Statut", stTxt, stCol, ts)
-    f_row(tbl, 20, "Mode", mdTxt, cTxt, ts)
+    int rw = 1
+    if not tableCompact
+        f_row(tbl, rw, "Total en $ (1R = " + str.tostring(riskUSD, "#.##") + " $)", f_fmtUSD(totalR * riskUSD), cTotal, ts)
+        rw += 1
+        f_row(tbl, rw, "Net testeur (avec frais)", f_fmtUSD(strategy.netprofit), cNet, ts)
+        rw += 1
+        f_row(tbl, rw, "Gains cumulés", f_fmtR(sumWinR) + "  (" + f_fmtUSD(sumWinR * riskUSD) + ")", cGreen, ts)
+        rw += 1
+        f_row(tbl, rw, "Pertes cumulées", f_fmtR(sumLossR) + "  (" + f_fmtUSD(sumLossR * riskUSD) + ")", cRed, ts)
+        rw += 1
+        f_row(tbl, rw, "Facteur de profit", na(pf) ? (sumWinR > 0 ? "∞" : "—") : str.tostring(pf, "#.##"), cTxt, ts)
+        rw += 1
+    f_row(tbl, rw, "Trades (G/P/BE)", str.tostring(nTrades) + "  (" + str.tostring(nWins) + "/" + str.tostring(nLosses) + "/" + str.tostring(nBE) + ")", cTxt, ts)
+    rw += 1
+    f_row(tbl, rw, "% gagnants", str.tostring(winPct, "#.#") + " %", cTxt, ts)
+    rw += 1
+    f_row(tbl, rw, "Espérance / trade", f_fmtR(expect), expect > 0 ? cGreen : expect < 0 ? cRed : cTxt, ts)
+    rw += 1
+    if not tableCompact
+        f_row(tbl, rw, "Gain moyen", f_fmtR(avgW), cGreen, ts)
+        rw += 1
+        f_row(tbl, rw, "Perte moyenne", f_fmtR(avgL), cRed, ts)
+        rw += 1
+        f_row(tbl, rw, "Meilleur trade", na(bestR) ? "—" : f_fmtR(bestR), cGreen, ts)
+        rw += 1
+        f_row(tbl, rw, "Pire trade", na(worstR) ? "—" : f_fmtR(worstR), cRed, ts)
+        rw += 1
+        f_row(tbl, rw, "Pire série de pertes", str.tostring(maxLossStreak), cTxt, ts)
+        rw += 1
+    f_row(tbl, rw, "Drawdown max", maxDDR > 0 ? "-" + str.tostring(math.round(maxDDR, 2), "#.##") + "R" : "0R", cRed, ts)
+    rw += 1
+    f_row(tbl, rw, "R du jour", f_fmtR(dayR), cDay, ts)
+    rw += 1
+    if not tableCompact
+        f_row(tbl, rw, "Aujourd'hui", str.tostring(dayTrades) + " trade(s) · " + str.tostring(dayLosses) + "/" + str.tostring(maxLossDay) + " pertes", cTxt, ts)
+        rw += 1
+    f_row(tbl, rw, "Tendance H1", trTxt, trCol, ts)
+    rw += 1
+    f_row(tbl, rw, "Statut", stTxt, stCol, ts)
+    rw += 1
+    f_row(tbl, rw, "Mode", mdTxt, cTxt, ts)
+    rw += 1
     if timeframe.period != "5"
-        f_row(tbl, 21, "⚠ Attention", "Utiliser un graphique M5", color.new(color.orange, 0), ts)
+        f_row(tbl, rw, "⚠ Attention", "Utiliser un graphique M5", color.new(color.orange, 0), ts)
 
 // =====================================================================================
 // 15. ALERTES
