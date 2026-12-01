@@ -16,10 +16,10 @@
 //      prochaine zone opposée
 //   6) Session, aucune position ouverte, limites journalières respectées → entrée
 //
-//  Modes : Strict (règles d'origine) · Équilibré (recommandé) · Actif · Personnalisé
+//  Modes : Prudent (meilleur au backtest) · Strict (règles d'origine) · Équilibré · Actif · Perso
 //
 //  Gestion : SL au-delà du FVG (ou de la mèche extrême du retracement) + marge,
-//  BE à +1R, 50 % clôturés à +2R, trailing derrière le dernier creux/sommet M5,
+//  BE à +1R (sauf mode Prudent), 50 % clôturés à +2R, trailing derrière le dernier creux/sommet M5,
 //  sortie si croisement des EMA H1, TP de sécurité à 6R.
 // =====================================================================================
 strategy(title = "FVG H1 + Confirmation M5 (résultats en R)", shorttitle = "FVG H1/M5 R", overlay = true, initial_capital = 100000, currency = currency.USD, default_qty_type = strategy.fixed, default_qty_value = 1, pyramiding = 0, commission_type = strategy.commission.cash_per_order, commission_value = 0, slippage = 0, process_orders_on_close = true, calc_on_every_tick = false, margin_long = 0, margin_short = 0, max_boxes_count = 500, max_lines_count = 500, max_labels_count = 500)
@@ -40,11 +40,11 @@ string G_SESS = "6. Session & limites journalières"
 string G_UI   = "7. Affichage"
 
 string M_STRICT = "Strict (règles d'origine)"
-string M_BAL    = "Équilibré (recommandé)"
+string M_BAL    = "Équilibré"
 string M_ACT    = "Actif"
 string M_CUST   = "Personnalisé"
 string M_PRU    = "Prudent (meilleur au backtest)"
-string modeIn   = input.string("Prudent (meilleur au backtest)", "Mode", options = ["Prudent (meilleur au backtest)", "Strict (règles d'origine)", "Équilibré (recommandé)", "Actif", "Personnalisé"], group = G_MODE, tooltip = "Prudent : FVG H1 seulement, 1er retour dans la zone uniquement, SL large (1,7 à 2 ATR H1), sans break-even — le moins mauvais sur 10 ans de backtest.\nStrict : FVG H1, retracement 70 %, EMA en pente, sans filtres.\nÉquilibré : FVG H1 + M15, retracement 50 %, filtres de précision.\nActif : comme Équilibré avec retracement 30 % et zones gardées plus longtemps.\nPersonnalisé : utilise les réglages marqués (Perso) ci-dessous.")
+string modeIn   = input.string("Prudent (meilleur au backtest)", "Mode", options = ["Prudent (meilleur au backtest)", "Strict (règles d'origine)", "Équilibré", "Actif", "Personnalisé"], group = G_MODE, tooltip = "Prudent : FVG H1 seulement, 1er retour dans la zone uniquement, SL large (1,7 à 2 ATR H1), sans break-even — le moins mauvais sur 10 ans de backtest.\nStrict : FVG H1, retracement 70 %, EMA en pente, sans filtres.\nÉquilibré : FVG H1 + M15, retracement 50 %, filtres de précision.\nActif : comme Équilibré avec retracement 30 % et zones gardées plus longtemps.\nPersonnalisé : utilise les réglages marqués (Perso) ci-dessous.")
 
 string h1Tf        = input.timeframe("60", "Unité de temps de contexte (H1)", group = G_H1)
 int    emaFastLen  = input.int(50, "Période EMA rapide", minval = 1, group = G_H1)
