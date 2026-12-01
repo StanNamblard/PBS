@@ -424,11 +424,11 @@ if inTrade and bar_index > tEntryBar and strategy.position_size == 0
     // Statistiques globales
     totalR  += r
     nTrades += 1
-    if r > 0
+    if r > 0.1
         nWins   += 1
         sumWinR += r
         curLossStreak := 0
-    else if r < 0
+    else if r < -0.1
         nLosses  += 1
         sumLossR += r
         curLossStreak += 1
@@ -441,7 +441,7 @@ if inTrade and bar_index > tEntryBar and strategy.position_size == 0
     dayR      += r
     dayPeakR  := math.max(dayPeakR, dayR)
     dayTrades += 1
-    if r < 0
+    if r < -0.1
         dayLosses += 1
     // Alerte
     evExit  := true
