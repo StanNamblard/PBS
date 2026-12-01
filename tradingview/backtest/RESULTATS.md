@@ -49,3 +49,10 @@ stop initial et suiveur = clôture H1 ∓ 3 × ATR(14) H1 ; sortie à la clôtur
 Panier or + JPY (XAUUSD, GBPJPY, USDJPY, AUDJPY, EURJPY) : 3 277 trades, +0,055R/trade, PF 1,13,
 drawdown max 43R ; 1re moitié +0,081R, 2e moitié +0,029R.
 Attention : ce panier a été choisi après avoir vu les résultats (biais de sélection) ; à confirmer en démo.
+
+## Mode « Cassure M15 rapide » (or)
+
+Canal M15 (entrée 100 bougies, sortie 40), stop initial et suiveur 3 × ATR(14) M15, entrée seulement dans le
+sens EMA 50/200 H1. XAUUSD 2012-2022, spread déduit : 1 375 trades (≈ 12/mois), 36 % gagnants,
++0,079R/trade, +109R ; 1re moitié +0,143R, 2e moitié +0,016R.
+Sans le filtre H1 (EMA M15) : 50/20 → -0,014R ; 100/40 → +0,019R ; 200/80 → +0,041R.
