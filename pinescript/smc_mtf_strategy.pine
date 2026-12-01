@@ -4,7 +4,7 @@
 //  Graphique de travail : 1 minute. Toutes les UT supérieures via request.security()
 //  (lookahead_off + bougies clôturées uniquement → pas de repaint).
 // ════════════════════════════════════════════════════════════════════════════════════
-strategy("SMC Multi-UT · Zones 70 % + CHoCH LTF", shorttitle = "SMC MTF", overlay = true, initial_capital = 10000, default_qty_type = strategy.fixed, default_qty_value = 1, pyramiding = 0, commission_type = strategy.commission.percent, commission_value = 0.02, slippage = 1, margin_long = 5, margin_short = 5, calc_on_every_tick = false, process_orders_on_close = false, max_bars_back = 500, max_boxes_count = 300, max_lines_count = 100, max_labels_count = 300)
+strategy("SMC Multi-UT · Zones 70 % + CHoCH LTF", shorttitle = "SMC MTF", overlay = true, initial_capital = 10000, default_qty_type = strategy.fixed, default_qty_value = 1, pyramiding = 0, commission_type = strategy.commission.percent, commission_value = 0.02, slippage = 1, margin_long = 5, margin_short = 5, calc_on_every_tick = false, process_orders_on_close = false, max_bars_back = 500, max_boxes_count = 500, max_lines_count = 500, max_labels_count = 500)
 
 // ════════════════════════════════════════════════════════════════════════════════════
 // PARAMÈTRES
@@ -72,6 +72,9 @@ i_showZn   = input.bool(true, "Afficher les zones", group = G_AF)
 i_showTr   = input.bool(true, "Afficher entrée / SL / TP", group = G_AF)
 i_showCh   = input.bool(true, "Afficher les CHoCH de confirmation", group = G_AF)
 i_showTb   = input.bool(true, "Afficher le tableau de tendance", group = G_AF)
+i_showDash = input.bool(true, "Afficher le tableau de bord des performances", group = G_AF)
+i_dashPos  = input.string("Bas droite", "Position du tableau de bord", options = ["Bas droite", "Bas gauche", "Haut gauche"], group = G_AF)
+i_bgPos    = input.bool(true, "Colorer le fond pendant une position", group = G_AF)
 i_cD       = input.color(#9C27B0, "Couleur Daily", inline = "c1", group = G_AF)
 i_c12      = input.color(#2962FF, "12H", inline = "c1", group = G_AF)
 i_c4       = input.color(#00897B, "4H", inline = "c1", group = G_AF)
@@ -519,12 +522,33 @@ var float curSl      = na
 var bool  tp1Done    = false
 var bool  trailArmed = false
 var int   ctSeen     = 0
-var line  lnE        = na
-var line  lnS        = na
-var line  lnT        = na
-var label lbE        = na
-var label lbS        = na
-var label lbT        = na
+var int    pTf       = 0      // UT de la zone du trade (0 = D … 4 = 30m)
+var float  pQty      = na
+var string pZoneTxt  = ""
+var float  tradePnl  = 0.0    // P&L cumulé du trade en cours (sortie partielle incluse)
+var int    fillBar   = na
+var float  fillPx    = na
+
+// Dessin du trade, façon « outil position » TradingView
+var box   bxP    = na         // zone verte : entrée → TP
+var box   bxR    = na         // zone rouge : entrée → SL
+var label lbPend = na         // ordre limite en attente
+
+// Statistiques par UT de zone (index 0..4) : depuis le début et semaine en cours
+var array<int>   stN = array.new<int>(5, 0)
+var array<int>   stW = array.new<int>(5, 0)
+var array<float> stP = array.new<float>(5, 0.0)
+var array<float> stR = array.new<float>(5, 0.0)
+var array<int>   wkN = array.new<int>(5, 0)
+var array<int>   wkW = array.new<int>(5, 0)
+var array<float> wkP = array.new<float>(5, 0.0)
+
+// Remise à zéro des statistiques hebdomadaires à chaque nouvelle semaine
+if timeframe.change("W")
+    for i = 0 to 4
+        wkN.set(i, 0)
+        wkW.set(i, 0)
+        wkP.set(i, 0.0)
 
 f_exits(int dir, float sl, float tp, float tp1, bool sendTp1) =>
     string eid = dir == 1 ? "Long" : "Short"
@@ -541,10 +565,13 @@ if strategy.closedtrades > ctSeen
         string xid    = strategy.closedtrades.exit_id(k)
         float  xp     = strategy.closedtrades.exit_price(k)
         bool   isLong = strategy.closedtrades.size(k) > 0
+        tradePnl += strategy.closedtrades.profit(k)
         if xid == "TP1"
             bool hit1 = isLong ? xp >= pTp1 - syminfo.mintick : xp <= pTp1 + syminfo.mintick
             if hit1
                 tp1Done := true
+                if i_showTr
+                    label.new(bar_index, xp, "TP1 ✔ +" + str.tostring(i_partR, "#.#") + "R (" + str.tostring(i_partPct, "#") + " %)", style = label.style_label_left, color = color.new(color.orange, 0), textcolor = color.black, size = size.small)
                 alert(syminfo.ticker + " · TP partiel atteint à " + f_px(xp) + " (" + str.tostring(i_partPct) + " % clôturés)", alert.freq_once_per_bar_close)
         else if xid == "Final"
             bool hitF = isLong ? xp >= pTp - syminfo.mintick : xp <= pTp + syminfo.mintick
@@ -552,33 +579,60 @@ if strategy.closedtrades > ctSeen
     ctSeen := strategy.closedtrades
 
 // ── ÉTAT 2 : ordre limite en attente
+bool evFill  = false
+bool evClose = false
 if setState == 2
     if strategy.position_size != 0
         setState := 3
-        alert(syminfo.ticker + (setDir == 1 ? " · ENTRÉE ACHAT" : " · ENTRÉE VENTE") + " à " + f_px(strategy.position_avg_price) + " | SL " + f_px(pSl) + " | TP " + f_px(pTp) + " | R:R 1:" + str.tostring(pRR, "#.##"), alert.freq_once_per_bar_close)
+        evFill   := true
     else if strategy.closedtrades > ctPlace
         // rempli puis clôturé dans la même bougie
         setState := 0
+        evFill   := true
+        evClose  := true
     else
         if f_eNew(setEtf)
             pendBars += 1
         bool tpFirst = setDir == 1 ? high >= pTp : low <= pTp
         bool slBrk   = setDir == 1 ? close <= pSl : close >= pSl
         if pendBars > i_pendMax or tpFirst or slBrk or not sessOk
+            // ordre annulé : on efface son dessin
             strategy.cancel_all()
             setState := 0
-            if i_showTr
-                line.delete(lnE)
-                line.delete(lnS)
-                line.delete(lnT)
-                label.delete(lbE)
-                label.delete(lbS)
-                label.delete(lbT)
+            box.delete(bxP)
+            box.delete(bxR)
+            label.delete(lbPend)
+        else if i_showTr
+            box.set_right(bxP, bar_index + 5)
+            box.set_right(bxR, bar_index + 5)
+
+// ── Remplissage : marqueur d'entrée bien visible + boxes pleines
+if evFill
+    fillBar := bar_index
+    fillPx  := strategy.position_size != 0 ? strategy.position_avg_price : pLim
+    alert(syminfo.ticker + (setDir == 1 ? " · ENTRÉE ACHAT" : " · ENTRÉE VENTE") + " à " + f_px(fillPx) + " | SL " + f_px(pSl) + " | TP " + f_px(pTp) + " | R:R 1:" + str.tostring(pRR, "#.##"), alert.freq_once_per_bar_close)
+    if i_showTr
+        label.delete(lbPend)
+        string side = setDir == 1 ? "▲ ACHAT" : "▼ VENTE"
+        label.new(bar_index, setDir == 1 ? low : high, side + " · " + pZoneTxt + "\n@ " + f_px(fillPx) + "\nSL " + f_px(pSl) + "  |  TP " + f_px(pTp) + "\nR:R 1:" + str.tostring(pRR, "#.##"), style = setDir == 1 ? label.style_label_up : label.style_label_down, color = setDir == 1 ? color.new(color.green, 0) : color.new(color.red, 0), textcolor = color.white, size = size.normal)
+        box.set_left(bxP, bar_index)
+        box.set_left(bxR, bar_index)
+        box.set_right(bxP, bar_index)
+        box.set_right(bxR, bar_index)
+        box.set_top(bxP, math.max(fillPx, pTp))
+        box.set_bottom(bxP, math.min(fillPx, pTp))
+        box.set_top(bxR, math.max(fillPx, pSl))
+        box.set_bottom(bxR, math.min(fillPx, pSl))
+        box.set_border_style(bxP, line.style_solid)
+        box.set_border_style(bxR, line.style_solid)
+        box.set_bgcolor(bxP, color.new(color.green, 78))
+        box.set_bgcolor(bxR, color.new(color.red, 78))
 
 // ── ÉTAT 3 : gestion de la position
 if setState == 3
     if strategy.position_size == 0
         setState := 0
+        evClose  := true
         strategy.cancel_all()
     else
         // SL au point d'entrée après TP partiel
@@ -601,16 +655,39 @@ if setState == 3
                         curSl := cand
         f_exits(setDir, curSl, pTp, pTp1, i_usePart and not tp1Done)
         if i_showTr
-            line.set_x2(lnE, bar_index)
-            line.set_x2(lnT, bar_index)
-            line.set_x2(lnS, bar_index)
-            line.set_y1(lnS, curSl)
-            line.set_y2(lnS, curSl)
-            label.set_x(lbE, bar_index)
-            label.set_x(lbT, bar_index)
-            label.set_x(lbS, bar_index)
-            label.set_y(lbS, curSl)
-            label.set_text(lbS, "SL " + f_px(curSl))
+            // la zone de risque suit le SL ; elle devient bleu-vert quand le stop est en profit
+            bool prot = setDir == 1 ? curSl >= fillPx : curSl <= fillPx
+            box.set_right(bxP, bar_index)
+            box.set_right(bxR, bar_index)
+            box.set_top(bxR, math.max(fillPx, curSl))
+            box.set_bottom(bxR, math.min(fillPx, curSl))
+            box.set_bgcolor(bxR, prot ? color.new(color.teal, 78) : color.new(color.red, 78))
+            box.set_border_color(bxR, prot ? color.teal : color.red)
+            box.set_text(bxR, (prot ? "Stop protégé " : "SL ") + f_px(curSl))
+            box.set_text_color(bxR, prot ? color.teal : color.red)
+
+// ── Clôture du trade : résultat affiché + statistiques
+if evClose
+    float xPx   = strategy.closedtrades.exit_price(strategy.closedtrades - 1)
+    float rCash = pQty * pRisk * syminfo.pointvalue
+    float rMult = rCash > 0 ? tradePnl / rCash : 0.0
+    bool  win   = tradePnl > 0
+    stN.set(pTf, stN.get(pTf) + 1)
+    stW.set(pTf, stW.get(pTf) + (win ? 1 : 0))
+    stP.set(pTf, stP.get(pTf) + tradePnl)
+    stR.set(pTf, stR.get(pTf) + rMult)
+    wkN.set(pTf, wkN.get(pTf) + 1)
+    wkW.set(pTf, wkW.get(pTf) + (win ? 1 : 0))
+    wkP.set(pTf, wkP.get(pTf) + tradePnl)
+    if i_showTr
+        bool   hitTp = setDir == 1 ? xPx >= pTp - syminfo.mintick : xPx <= pTp + syminfo.mintick
+        bool   be    = math.abs(rMult) < 0.1
+        string res   = hitTp ? "✔ TP FINAL" : be ? "■ SORTIE À L'ÉQUILIBRE" : win ? "✔ SORTIE TRAILING" : "✖ STOP LOSS"
+        color  rc    = be ? color.gray : win ? color.green : color.red
+        box.set_right(bxP, bar_index)
+        box.set_right(bxR, bar_index)
+        label.new(bar_index, xPx, res + "\n" + (rMult >= 0 ? "+" : "") + str.tostring(rMult, "#.##") + "R  ·  " + (tradePnl >= 0 ? "+" : "") + str.tostring(tradePnl, "#,##0.00"), style = label.style_label_left, color = rc, textcolor = color.white, size = size.normal)
+        line.new(fillBar, fillPx, bar_index, xPx, color = rc, style = line.style_dotted, width = 2)
 
 // ── ÉTAT 1 : recherche d'entrée sur l'UT inférieure
 if setState == 1
@@ -670,13 +747,15 @@ if setState == 1
                         // sorties posées immédiatement (actives dès le remplissage)
                         f_exits(setDir, sl, tp, pTp1, i_usePart)
                         setState := 2
+                        pTf      := setZone.tf
+                        pQty     := qty
+                        pZoneTxt := setZone.kind + " " + f_zName(setZone.tf)
+                        tradePnl := 0.0
                         if i_showTr
-                            lnE := line.new(bar_index, lim, bar_index + 20, lim, color = color.new(color.blue, 0), width = 2)
-                            lnS := line.new(bar_index, sl, bar_index + 20, sl, color = color.new(color.red, 0), width = 2)
-                            lnT := line.new(bar_index, tp, bar_index + 20, tp, color = color.new(color.green, 0), width = 2)
-                            lbE := label.new(bar_index + 20, lim, "Entrée " + f_px(lim) + "  ·  R:R 1:" + str.tostring(rr, "#.##"), style = label.style_label_left, color = color.new(color.blue, 10), textcolor = color.white, size = size.small)
-                            lbS := label.new(bar_index + 20, sl, "SL " + f_px(sl), style = label.style_label_left, color = color.new(color.red, 10), textcolor = color.white, size = size.small)
-                            lbT := label.new(bar_index + 20, tp, "TP " + f_px(tp) + "  (" + str.tostring(rr, "#.##") + "R)", style = label.style_label_left, color = color.new(color.green, 10), textcolor = color.white, size = size.small)
+                            // boxes en pointillés tant que l'ordre limite n'est pas rempli
+                            bxP    := box.new(bar_index, math.max(lim, tp), bar_index + 5, math.min(lim, tp), border_color = color.green, border_style = line.style_dashed, bgcolor = color.new(color.green, 88), text = "TP " + f_px(tp) + "  (+" + str.tostring(rr, "#.##") + "R)", text_color = color.green, text_size = size.small, text_halign = text.align_left)
+                            bxR    := box.new(bar_index, math.max(lim, sl), bar_index + 5, math.min(lim, sl), border_color = color.red, border_style = line.style_dashed, bgcolor = color.new(color.red, 88), text = "SL " + f_px(sl) + "  (-1R)", text_color = color.red, text_size = size.small, text_halign = text.align_left)
+                            lbPend := label.new(bar_index, lim, "⏳ " + (setDir == 1 ? "Achat" : "Vente") + " limite @ " + f_px(lim), style = label.style_label_right, color = color.new(color.blue, 10), textcolor = color.white, size = size.small)
 
 // ── ÉTAT 0 : détection des touches de zones (prix 1 min) et armement du setup
 Zone best = na
@@ -737,3 +816,79 @@ if barstate.islast
         table.cell(tb, 1, 6, st, text_color = color.white, text_size = size.small)
     if not tfOk
         table.cell(warn, 0, 0, "⚠ Stratégie conçue pour un graphique 1 minute\nUT actuelle : " + timeframe.period + " — aucune entrée ne sera prise", bgcolor = color.new(color.orange, 10), text_color = color.black, text_size = size.large)
+
+// Fond coloré pendant qu'une position est ouverte
+bgcolor(i_bgPos and setState == 3 ? (setDir == 1 ? color.new(color.green, 92) : color.new(color.red, 92)) : na, title = "Fond position")
+
+// ════════════════════════════════════════════════════════════════════════════════════
+// TABLEAU DE BORD DES PERFORMANCES (par UT de zone + total + semaine en cours)
+// ════════════════════════════════════════════════════════════════════════════════════
+var table dash = table.new(i_dashPos == "Bas gauche" ? position.bottom_left : i_dashPos == "Haut gauche" ? position.top_left : position.bottom_right, 8, 8, bgcolor = color.new(color.black, 20), border_width = 1, border_color = color.new(color.gray, 60))
+
+f_dc(int col, int row, string txt, color bg) =>
+    table.cell(dash, col, row, txt, text_color = color.white, text_size = size.small, bgcolor = bg)
+
+f_sgn(float v) =>
+    (v >= 0 ? "+" : "") + str.tostring(v, "#,##0.00")
+
+f_pc(float v) =>
+    v > 0 ? color.new(color.green, 40) : v < 0 ? color.new(color.red, 40) : color.new(color.gray, 80)
+
+f_wr(int w, int n) =>
+    n > 0 ? str.tostring(100.0 * w / n, "#.#") + " %" : "–"
+
+f_wk(int n, int w) =>
+    str.tostring(n) + (n > 0 ? " (" + str.tostring(w) + " ✔)" : "")
+
+if barstate.islast and i_showDash
+    color hd = color.new(color.blue, 50)
+    f_dc(0, 0, "PERFORMANCES PAR UT DE ZONE", color.new(color.blue, 30))
+    table.merge_cells(dash, 0, 0, 7, 0)
+    f_dc(0, 1, "Zone → Entrée", hd)
+    f_dc(1, 1, "Trades", hd)
+    f_dc(2, 1, "Gagnants", hd)
+    f_dc(3, 1, "Win %", hd)
+    f_dc(4, 1, "P&L", hd)
+    f_dc(5, 1, "R cumulés", hd)
+    f_dc(6, 1, "Semaine : trades", hd)
+    f_dc(7, 1, "Semaine : P&L", hd)
+    int   tN  = 0
+    int   tW  = 0
+    float tP  = 0.0
+    float tR  = 0.0
+    int   tWN = 0
+    int   tWW = 0
+    float tWP = 0.0
+    for i = 0 to 4
+        int   n  = stN.get(i)
+        int   w  = stW.get(i)
+        float p  = stP.get(i)
+        float r  = stR.get(i)
+        int   wn = wkN.get(i)
+        int   ww = wkW.get(i)
+        float wp = wkP.get(i)
+        color rb = color.new(color.black, 100)
+        f_dc(0, i + 2, f_zName(i) + " → " + f_eName(f_zEntry(i)), rb)
+        f_dc(1, i + 2, str.tostring(n), rb)
+        f_dc(2, i + 2, str.tostring(w), rb)
+        f_dc(3, i + 2, f_wr(w, n), rb)
+        f_dc(4, i + 2, f_sgn(p), f_pc(p))
+        f_dc(5, i + 2, (r >= 0 ? "+" : "") + str.tostring(r, "#.##") + "R", f_pc(r))
+        f_dc(6, i + 2, f_wk(wn, ww), rb)
+        f_dc(7, i + 2, f_sgn(wp), f_pc(wp))
+        tN  += n
+        tW  += w
+        tP  += p
+        tR  += r
+        tWN += wn
+        tWW += ww
+        tWP += wp
+    color tb2 = color.new(color.white, 80)
+    f_dc(0, 7, "TOTAL", tb2)
+    f_dc(1, 7, str.tostring(tN), tb2)
+    f_dc(2, 7, str.tostring(tW), tb2)
+    f_dc(3, 7, f_wr(tW, tN), tb2)
+    f_dc(4, 7, f_sgn(tP), f_pc(tP))
+    f_dc(5, 7, (tR >= 0 ? "+" : "") + str.tostring(tR, "#.##") + "R", f_pc(tR))
+    f_dc(6, 7, f_wk(tWN, tWW), tb2)
+    f_dc(7, 7, f_sgn(tWP), f_pc(tWP))
