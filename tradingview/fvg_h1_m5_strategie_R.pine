@@ -79,7 +79,7 @@ int    maxLossDay  = input.int(2, "Nombre max. de pertes par jour", minval = 1, 
 float  protectPct  = input.float(50.0, "Protection des gains : arrêt si R du jour < X % du plus haut du jour", minval = 0.0, maxval = 100.0, step = 5.0, group = G_SESS, tooltip = "0 = protection désactivée.")
 
 string tablePos    = input.string("Haut droite", "Position du tableau", options = ["Haut gauche", "Haut centre", "Haut droite", "Milieu droite", "Bas gauche", "Bas droite"], group = G_UI)
-string tableSize   = input.string("Normal", "Taille du tableau", options = ["Petit", "Normal", "Grand"], group = G_UI)
+string tableSize   = input.string("Très petit", "Taille du tableau", options = ["Très petit", "Petit", "Normal", "Grand"], group = G_UI)
 bool   showFvg     = input.bool(true, "Afficher les FVG", group = G_UI)
 bool   hideDead    = input.bool(false, "Supprimer les FVG invalidés / tradés (sinon ils deviennent gris)", group = G_UI)
 bool   showEma     = input.bool(true, "Afficher les EMA H1", group = G_UI)
@@ -147,10 +147,10 @@ f_tablePos(string p) =>
         => position.bottom_right
 
 f_txtSize(string s) =>
-    s == "Petit" ? size.small : s == "Grand" ? size.large : size.normal
+    s == "Très petit" ? size.tiny : s == "Petit" ? size.small : s == "Grand" ? size.large : size.normal
 
 f_bigSize(string s) =>
-    s == "Petit" ? size.large : size.huge
+    s == "Très petit" ? size.normal : s == "Petit" ? size.large : size.huge
 
 // Format d'un montant en dollars : « +250.00 $ », « -100.00 $ »
 f_fmtUSD(float x) =>
