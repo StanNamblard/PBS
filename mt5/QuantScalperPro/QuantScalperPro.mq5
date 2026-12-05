@@ -61,6 +61,7 @@ input double          InpCommissionPerLot   = 7.0;        // Commission aller-re
 input double          InpMaxCostRatio       = 0.25;       // Coûts (spread + commission) / TP maximum
 input int             InpMaxSlippagePoints  = 5;          // Slippage maximum (points)
 input int             InpMaxRetries         = 3;          // Tentatives en cas de requote
+input bool            InpSimCommissionTest  = true;       // Testeur : déduire la commission si le serveur n'en facture pas
 
 input group "=== Sessions (heures GMT) ==="
 input bool            InpAutoGMTOffset      = true;       // Détecter le décalage GMT du serveur (hors testeur)
@@ -779,11 +780,46 @@ double OnTester()
 {
    double trades = TesterStatistics(STAT_TRADES);
    double profit = TesterStatistics(STAT_PROFIT);
-   double pf     = TesterStatistics(STAT_PROFIT_FACTOR);
+   double grossP = TesterStatistics(STAT_GROSS_PROFIT);
+   double grossL = MathAbs(TesterStatistics(STAT_GROSS_LOSS));
    double dd     = TesterStatistics(STAT_EQUITY_DDREL_PERCENT) / 100.0;
+   double wins   = TesterStatistics(STAT_PROFIT_TRADES);
 
-   if(trades < 100 || profit <= 0.0) return 0.0;
+   // Volume total et commission réellement facturée par le serveur de test
+   double totalLots = 0.0, chargedComm = 0.0;
+   if(HistorySelect(0, TimeCurrent() + 1))
+   {
+      int total = HistoryDealsTotal();
+      for(int i = 0; i < total; i++)
+      {
+         ulong t = HistoryDealGetTicket(i);
+         if(t == 0) continue;
+         if(HistoryDealGetInteger(t, DEAL_MAGIC) != InpMagic) continue;
+         if(HistoryDealGetString(t, DEAL_SYMBOL) != _Symbol) continue;
+         chargedComm += HistoryDealGetDouble(t, DEAL_COMMISSION) + HistoryDealGetDouble(t, DEAL_FEE);
+         long entry = HistoryDealGetInteger(t, DEAL_ENTRY);
+         if(entry == DEAL_ENTRY_OUT || entry == DEAL_ENTRY_OUT_BY || entry == DEAL_ENTRY_INOUT)
+            totalLots += HistoryDealGetDouble(t, DEAL_VOLUME);
+      }
+   }
+
+   // Si le serveur ne facture rien (ex. MetaQuotes-Demo), on simule la commission réelle
+   double simComm = 0.0;
+   if(InpSimCommissionTest && chargedComm == 0.0)
+      simComm = totalLots * InpCommissionPerLot;
+
+   double netProfit = profit - simComm;
+   double pf        = (grossL + simComm > 0.0) ? grossP / (grossL + simComm) : 10.0;
    if(pf > 10.0) pf = 10.0;                  // PF infini quand aucune perte
+
+   Print("===== RÉSUMÉ QuantScalperPro =====");
+   Print("Trades : ", (int)trades, "  |  Gagnants : ", (trades > 0 ? DoubleToString(wins / trades * 100.0, 1) : "0"), " %");
+   Print("Volume total : ", DoubleToString(totalLots, 2), " lots  |  Commission facturée : ", DoubleToString(chargedComm, 2),
+         "  |  Commission simulée : ", DoubleToString(simComm, 2));
+   Print("Profit brut testeur : ", DoubleToString(profit, 2), "  |  PROFIT NET APRÈS COMMISSION : ", DoubleToString(netProfit, 2));
+   Print("Profit Factor après commission : ", DoubleToString(pf, 2), "  |  DD equity : ", DoubleToString(dd * 100.0, 2), " %");
+
+   if(trades < 100 || netProfit <= 0.0) return 0.0;
    return pf * MathSqrt(trades) * (1.0 - dd);
 }
 //+------------------------------------------------------------------+
